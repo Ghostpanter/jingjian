@@ -110,6 +110,15 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
   }
   final _collab = CollabManager.instance;
 
+  bool get _isEbook => _note?.bookId != null;
+
+  /// 文章：编辑 / 阅读 / 朗读；电子书：阅读 / 朗读（无编辑）。
+  String get _modeLabel {
+    if (_ttsOn) return '朗读';
+    if (_pane == _Pane.preview) return '阅读';
+    return '编辑';
+  }
+
   @override
   void initState() {
     super.initState();
@@ -132,14 +141,17 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       final narrow = MediaQuery.sizeOf(context).width < 720;
-      if (!widget.embedded && narrow) {
-        setState(() => _pane = (note?.bookId != null) ? _Pane.preview : _Pane.edit);
+      // 电子书：只读预览；文章：窄屏编辑、宽屏分栏。
+      if (note?.bookId != null) {
+        setState(() => _pane = _Pane.preview);
+      } else if (!widget.embedded && narrow) {
+        setState(() => _pane = _Pane.edit);
       }
       // Web lays out the whole TextField text on every keystroke; very large
       // notes (≈10k+ lines) take ~1s per key there. Open them in preview.
-      if (kIsWeb && (note?.content.length ?? 0) > _webHeavyChars) {
+      if (kIsWeb && note?.bookId == null && (note?.content.length ?? 0) > _webHeavyChars) {
         setState(() => _pane = _Pane.preview);
-        _snack('笔记很大（${((note!.content.length) / 1024).round()} KB），网页版先以预览打开；编辑会较慢，建议用「在光标处拆分章节」拆小，或用桌面/手机版');
+        _snack('笔记很大（${((note!.content.length) / 1024).round()} KB），网页版先以预览打开；编辑会较慢，建议拆小或用桌面/手机版');
       }
       final n = _store.byId(widget.noteId);
       if (n != null) {
@@ -273,6 +285,7 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
   }
 
   void _markup(String kind) {
+    if (_isEbook) return;
     if (_pane == _Pane.preview) setState(() => _pane = _Pane.edit);
     _setValue(applyMarkup(_controller.value, kind));
     _focus.requestFocus();
@@ -466,12 +479,20 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
     return switch (id) {
       'tts' => (_ttsOn ? Icons.stop_circle_outlined : a.icon, _ttsOn ? '停止朗读' : a.label),
       'pane' => (
-          switch (_pane) {
-            _Pane.edit => Icons.edit_note,
-            _Pane.split => Icons.vertical_split,
-            _Pane.preview => Icons.visibility_outlined,
-          },
-          a.label
+          _isEbook
+              ? (_ttsOn ? Icons.stop_circle_outlined : Icons.menu_book_outlined)
+              : switch (_pane) {
+                  _Pane.edit => Icons.edit_note,
+                  _Pane.split => Icons.vertical_split,
+                  _Pane.preview => Icons.visibility_outlined,
+                },
+          _isEbook
+              ? (_ttsOn ? '停止朗读' : '阅读 / 朗读')
+              : switch (_pane) {
+                  _Pane.edit => '编辑模式',
+                  _Pane.split => '分栏（编辑+阅读）',
+                  _Pane.preview => '阅读模式',
+                },
         ),
       'star' => (note.starred ? Icons.star : Icons.star_border, note.starred ? '取消星标' : '加星标'),
       'focus' => (a.icon, _focusMode ? '退出专注模式' : a.label),
@@ -485,8 +506,12 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
 
   Widget _quickBar(Note note, Note? next) {
     final qa = QuickActions.instance;
+    const ebookHidden = {
+      'pane', 'format', 'pasteImage', 'replace', 'publish', 'focus', 'palette',
+    };
     final ids = qa.enabled
         .where((id) => id != 'collab' && (id != 'list' || widget.embedded))
+        .where((id) => !_isEbook || !ebookHidden.contains(id))
         .toList();
     return Flexible(
       flex: 0,
@@ -511,34 +536,37 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
             tooltip: '更多',
             onSelected: _runAction,
             itemBuilder: (_) => [
-              for (final id in ['tts', 'search', 'pane'])
+              for (final id in ['tts', if (!_isEbook) 'search', if (!_isEbook) 'pane'])
                 if (!shown.contains(id))
                   PopupMenuItem(value: id, child: Text(_actionLook(id, note).$2)),
               if (hidden.contains('list'))
                 PopupMenuItem(value: 'list', child: Text(_actionLook('list', note).$2)),
               const PopupMenuItem(value: 'outline', child: Text('大纲')),
-              const PopupMenuItem(value: 'links', child: Text('双链 / 反向链接')),
+              if (!_isEbook) const PopupMenuItem(value: 'links', child: Text('双链 / 反向链接')),
               const PopupMenuItem(value: 'count', child: Text('字数统计')),
-              const PopupMenuItem(value: 'history', child: Text('历史版本')),
-              const PopupMenuItem(value: 'palette', child: Text('命令面板  Ctrl+Shift+P')),
-              CheckedPopupMenuItem(value: 'focus', checked: _focusMode, child: const Text('专注模式  F11')),
-              const PopupMenuItem(value: 'replace', child: Text('查找替换')),
-              CheckedPopupMenuItem(value: 'format', checked: _formatBar, child: const Text('格式工具栏')),
-              CheckedPopupMenuItem(
-                  value: 'plain', checked: note.format == NoteFormat.txt, child: const Text('纯文本笔记')),
+              if (!_isEbook) const PopupMenuItem(value: 'history', child: Text('历史版本')),
+              if (!_isEbook) const PopupMenuItem(value: 'palette', child: Text('命令面板  Ctrl+Shift+P')),
+              if (!_isEbook)
+                CheckedPopupMenuItem(value: 'focus', checked: _focusMode, child: const Text('专注模式  F11')),
+              if (!_isEbook) const PopupMenuItem(value: 'replace', child: Text('查找替换')),
+              if (!_isEbook)
+                CheckedPopupMenuItem(value: 'format', checked: _formatBar, child: const Text('格式工具栏')),
+              if (!_isEbook)
+                CheckedPopupMenuItem(
+                    value: 'plain', checked: note.format == NoteFormat.txt, child: const Text('纯文本笔记')),
               const PopupMenuDivider(),
               const PopupMenuItem(value: 'export', child: Text('导出 / 分享…')),
               const PopupMenuItem(value: 'print', child: Text('打印 / 存为 PDF')),
-              const PopupMenuItem(value: 'publish', child: Text('发布到博客…')),
-              if (_inCollab || collabAvailable())
+              if (!_isEbook) const PopupMenuItem(value: 'publish', child: Text('发布到博客…')),
+              if (!_isEbook && (_inCollab || collabAvailable()))
                 PopupMenuItem(value: 'collab', child: Text(_inCollab ? '协作中…' : '多人协作…')),
-              const PopupMenuItem(value: 'pasteImage', child: Text('粘贴图片')),
+              if (!_isEbook) const PopupMenuItem(value: 'pasteImage', child: Text('粘贴图片')),
               const PopupMenuItem(value: 'folder', child: Text('移动到文件夹')),
               PopupMenuItem(value: 'star', child: Text(note.starred ? '取消星标' : '加星标')),
-              const PopupMenuItem(value: 'split', child: Text('在光标处拆分章节')),
-              if (next != null) const PopupMenuItem(value: 'merge', child: Text('与下一章合并')),
+              if (!_isEbook) const PopupMenuItem(value: 'split', child: Text('在光标处拆分章节')),
+              if (!_isEbook && next != null) const PopupMenuItem(value: 'merge', child: Text('与下一章合并')),
               const PopupMenuDivider(),
-              const PopupMenuItem(value: 'customize', child: Text('自定义快捷栏…')),
+              if (!_isEbook) const PopupMenuItem(value: 'customize', child: Text('自定义快捷栏…')),
               const PopupMenuItem(value: 'trash', child: Text('移到回收站')),
             ],
           ),
@@ -569,13 +597,80 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
   }
 
   void _cyclePane() {
+    if (_isEbook) {
+      // 电子书没有编辑态：在阅读与朗读间切换。
+      if (_ttsOn) {
+        setState(() => _ttsOn = false);
+        TtsService.instance.stop();
+      } else {
+        _toggleTts();
+      }
+      return;
+    }
     setState(() {
       _pane = switch (_pane) {
         _Pane.edit => _Pane.split,
         _Pane.split => _Pane.preview,
         _Pane.preview => _Pane.edit,
       };
+      if (_ttsOn && _pane != _Pane.preview) {
+        _ttsOn = false;
+        TtsService.instance.stop();
+      }
     });
+  }
+
+  Future<void> _setMode(String mode) async {
+    if (_isEbook && mode == 'edit') return;
+    if (mode == 'speak') {
+      if (_pane != _Pane.preview) setState(() => _pane = _Pane.preview);
+      if (!_ttsOn) await _toggleTts();
+      return;
+    }
+    if (_ttsOn) {
+      setState(() => _ttsOn = false);
+      await TtsService.instance.stop();
+    }
+    if (mode == 'read') {
+      setState(() => _pane = _Pane.preview);
+    } else {
+      setState(() => _pane = _Pane.edit);
+      _focus.requestFocus();
+    }
+  }
+
+  Widget _modeChips() {
+    Widget chip(String id, String label, IconData icon) {
+      final on = switch (id) {
+        'speak' => _ttsOn,
+        'read' => !_ttsOn && _pane == _Pane.preview,
+        'edit' => !_ttsOn && _pane != _Pane.preview,
+        _ => false,
+      };
+      return Padding(
+        padding: const EdgeInsets.only(right: 6),
+        child: FilterChip(
+          visualDensity: const VisualDensity(horizontal: -2, vertical: -2),
+          materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          selected: on,
+          showCheckmark: false,
+          avatar: Icon(icon, size: 15, color: on ? JingjianColors.accent : JingjianColors.muted),
+          label: Text(label, style: TextStyle(fontSize: 12, color: on ? JingjianColors.accent : JingjianColors.ink)),
+          selectedColor: JingjianColors.accent.withValues(alpha: 0.14),
+          backgroundColor: JingjianColors.overlay,
+          side: BorderSide(color: on ? JingjianColors.accent : JingjianColors.border),
+          onSelected: (_) => _setMode(id),
+        ),
+      );
+    }
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (!_isEbook) chip('edit', '编辑', Icons.edit_note),
+        chip('read', '阅读', Icons.menu_book_outlined),
+        chip('speak', _ttsOn ? '朗读中' : '朗读', _ttsOn ? Icons.stop_circle_outlined : Icons.record_voice_over_outlined),
+      ],
+    );
   }
 
   Future<void> _toggleTts() async {
@@ -1125,7 +1220,10 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
       ('字数统计', '', _showCount),
       ('查找', 'Ctrl+F', () => _openFind()),
       ('查找替换', 'Ctrl+H', () => _openFind(replace: true)),
-      ('切换 源码 / 分栏 / 预览', 'Ctrl+E', _cyclePane),
+      if (!_isEbook) ('切换 编辑 / 分栏 / 阅读', 'Ctrl+E', _cyclePane),
+      if (!_isEbook) ('进入阅读模式', '', () => _setMode('read')),
+      if (!_isEbook) ('进入编辑模式', '', () => _setMode('edit')),
+      ('进入朗读模式', '', () => _setMode('speak')),
       (_focusMode ? '退出专注模式' : '专注模式', 'F11', _toggleFocusMode),
       (_typewriter ? '关闭打字机模式' : '打字机模式（光标行居中）', '', () {
         setState(() => _typewriter = !_typewriter);
@@ -1205,6 +1303,10 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
     final sel = _controller.selection;
     if (sel.isValid && !sel.isCollapsed && sel.end - sel.start < 200) {
       _findCtl.text = sel.textInside(_controller.text);
+    }
+    if (_isEbook) {
+      _snack('电子书为阅读模式，请用系统查找或大纲跳转');
+      return;
     }
     setState(() {
       _findOpen = true;
@@ -1476,28 +1578,32 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
     final preview = _previewWidget!;
 
     Widget body;
-    switch (_pane) {
-      case _Pane.edit:
-        body = editorWithPaste;
-      case _Pane.preview:
-        body = preview;
-      case _Pane.split:
-        body = LayoutBuilder(
-          builder: (context, constraints) {
-            if (constraints.maxWidth < 640) {
-              return Column(children: [
+    if (_isEbook) {
+      body = preview;
+    } else {
+      switch (_pane) {
+        case _Pane.edit:
+          body = editorWithPaste;
+        case _Pane.preview:
+          body = preview;
+        case _Pane.split:
+          body = LayoutBuilder(
+            builder: (context, constraints) {
+              if (constraints.maxWidth < 640) {
+                return Column(children: [
+                  Expanded(child: editorWithPaste),
+                  Divider(height: 1, color: JingjianColors.border),
+                  Expanded(child: preview),
+                ]);
+              }
+              return Row(children: [
                 Expanded(child: editorWithPaste),
-                Divider(height: 1, color: JingjianColors.border),
+                VerticalDivider(width: 1, color: JingjianColors.border),
                 Expanded(child: preview),
               ]);
-            }
-            return Row(children: [
-              Expanded(child: editorWithPaste),
-              VerticalDivider(width: 1, color: JingjianColors.border),
-              Expanded(child: preview),
-            ]);
-          },
-        );
+            },
+          );
+      }
     }
 
     body = KeyedSubtree(key: _bodyKey, child: body);
@@ -1543,49 +1649,73 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
             ),
           ),
         ),
+        // 模式条单独一行，避免窄屏顶栏挤爆。
+        Material(
+          color: JingjianColors.surface,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(8, 0, 8, 6),
+            child: Align(alignment: Alignment.centerLeft, child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: _modeChips(),
+            )),
+          ),
+        ),
         Divider(height: 1, color: JingjianColors.border),
         if (_findOpen) ...[_findBar(), Divider(height: 1, color: JingjianColors.border)],
-        if (_formatBar && _pane != _Pane.preview && note.format != NoteFormat.txt) _formatButtons(),
+        if (!_isEbook && _formatBar && _pane != _Pane.preview && note.format != NoteFormat.txt) _formatButtons(),
         Expanded(child: body),
-        Container(
-          decoration: BoxDecoration(
-            color: JingjianColors.surface,
-            border: Border(top: BorderSide(color: JingjianColors.border)),
-          ),
-          padding: const EdgeInsets.symmetric(horizontal: 8),
-          height: 34,
-          child: Row(
-            children: [
-              if (chapters.length > 1) ...[
-                IconButton(
-                  tooltip: '上一章',
-                  visualDensity: VisualDensity.compact,
-                  iconSize: 18,
-                  onPressed: prev == null ? null : () => _open(prev.id),
-                  icon: const Icon(Icons.chevron_left),
+        Material(
+          color: JingjianColors.surface,
+          child: Container(
+            decoration: BoxDecoration(border: Border(top: BorderSide(color: JingjianColors.border))),
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+            child: Row(
+              children: [
+                if (chapters.length > 1) ...[
+                  IconButton(
+                    tooltip: '上一章',
+                    visualDensity: VisualDensity.compact,
+                    iconSize: 18,
+                    onPressed: prev == null ? null : () => _open(prev.id),
+                    icon: const Icon(Icons.chevron_left),
+                  ),
+                  Text('${(note.chapterIndex ?? 0) + 1}/${chapters.length}',
+                      style: TextStyle(fontSize: 12, color: JingjianColors.muted)),
+                  IconButton(
+                    tooltip: '下一章',
+                    visualDensity: VisualDensity.compact,
+                    iconSize: 18,
+                    onPressed: next == null ? null : () => _open(next.id),
+                    icon: const Icon(Icons.chevron_right),
+                  ),
+                ],
+                Expanded(
+                  child: Align(
+                    alignment: Alignment.centerRight,
+                    child: Text(
+                      _isEbook
+                          ? (_ttsOn ? '朗读中' : '阅读模式')
+                          : ((_debounce?.isActive ?? false) ? '编辑中…' : '$_modeLabel · 已保存'),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      textAlign: TextAlign.right,
+                      style: TextStyle(fontSize: 12, color: JingjianColors.muted),
+                    ),
+                  ),
                 ),
-                Text('${(note.chapterIndex ?? 0) + 1}/${chapters.length}',
-                    style: TextStyle(fontSize: 12, color: JingjianColors.muted)),
-                IconButton(
-                  tooltip: '下一章',
-                  visualDensity: VisualDensity.compact,
-                  iconSize: 18,
-                  onPressed: next == null ? null : () => _open(next.id),
-                  icon: const Icon(Icons.chevron_right),
+                const SizedBox(width: 8),
+                Flexible(
+                  child: InkWell(
+                    onTap: _showCount,
+                    child: Text('${count.chars} 字 · ${count.lines} 行',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        textAlign: TextAlign.right,
+                        style: TextStyle(fontSize: 12, color: JingjianColors.muted)),
+                  ),
                 ),
               ],
-              const Spacer(),
-              Padding(
-                padding: const EdgeInsets.only(right: 10),
-                child: Text((_debounce?.isActive ?? false) ? '编辑中…' : '已保存',
-                    style: TextStyle(fontSize: 12, color: JingjianColors.muted)),
-              ),
-              InkWell(
-                onTap: _showCount,
-                child: Text('${count.chars} 字 · ${count.lines} 行',
-                    style: TextStyle(fontSize: 12, color: JingjianColors.muted)),
-              ),
-            ],
+            ),
           ),
         ),
       ],

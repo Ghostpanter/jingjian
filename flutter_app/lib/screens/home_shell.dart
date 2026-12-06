@@ -13,6 +13,7 @@ import '../services/ebook_service.dart';
 import '../services/export_service.dart';
 import '../services/folder_tree.dart';
 import '../services/import_service.dart';
+import '../services/incoming_open.dart';
 import '../services/note_store.dart';
 import '../services/note_text.dart';
 import '../services/search_index.dart';
@@ -54,12 +55,16 @@ class _HomeShellState extends State<HomeShell> {
   bool _syncing = false;
 
   Timer? _warmTimer;
+  final _scaffoldKey = GlobalKey<ScaffoldState>();
 
   @override
   void dispose() {
     _warmTimer?.cancel();
+    _incomingSub?.cancel();
     super.dispose();
   }
+
+  StreamSubscription? _incomingSub;
 
   @override
   void initState() {
@@ -70,6 +75,34 @@ class _HomeShellState extends State<HomeShell> {
     _warmTimer = Timer(const Duration(seconds: 4), () {
       if (mounted) warmLinkCache(_store.notes);
     });
+    _listenIncoming();
+  }
+
+  Future<void> _listenIncoming() async {
+    final incoming = IncomingOpen.instance;
+    await incoming.start();
+    final pending = await incoming.consumePending();
+    if (pending != null && mounted) await _applyIncoming(pending);
+    _incomingSub = incoming.results.listen((r) {
+      if (mounted) _applyIncoming(r);
+    });
+  }
+
+  Future<void> _applyIncoming(IncomingResult r) async {
+    setState(() {});
+    _snack(r.message);
+    if (r.openNoteId != null) {
+      final n = _store.byId(r.openNoteId!);
+      if (n?.bookId != null) {
+        setState(() => _bookFilter = n!.bookId);
+      }
+      _openNote(r.openNoteId!, speak: r.speak);
+    }
+  }
+
+  void _closeDrawerIfAny() {
+    final s = _scaffoldKey.currentState;
+    if (s?.isDrawerOpen == true) s!.closeDrawer();
   }
 
   void _snack(String msg) {
@@ -593,12 +626,15 @@ class _HomeShellState extends State<HomeShell> {
             title: const Text('全部笔记'),
             trailing: Text('$plainCount', style: TextStyle(color: JingjianColors.muted, fontSize: 12)),
             selected: _folderFilter == null && !_starredOnly && _tagFilter == null && _bookFilter == null,
-            onTap: () => setState(() {
-              _bookFilter = null;
-              _folderFilter = null;
-              _starredOnly = false;
-              _tagFilter = null;
-            }),
+            onTap: () {
+              setState(() {
+                _bookFilter = null;
+                _folderFilter = null;
+                _starredOnly = false;
+                _tagFilter = null;
+              });
+              _closeDrawerIfAny();
+            },
           ),
           ListTile(
             dense: true,
@@ -606,10 +642,13 @@ class _HomeShellState extends State<HomeShell> {
             title: const Text('星标'),
             trailing: Text('$starred', style: TextStyle(color: JingjianColors.muted, fontSize: 12)),
             selected: _starredOnly,
-            onTap: () => setState(() {
-              _bookFilter = null;
-              _starredOnly = !_starredOnly;
-            }),
+            onTap: () {
+              setState(() {
+                _bookFilter = null;
+                _starredOnly = !_starredOnly;
+              });
+              _closeDrawerIfAny();
+            },
           ),
           ..._buildTree(tree.where((n) => !(n is FolderNode && isPureBookFolder(n.path, _store.notes))).toList(), 0),
           if (books.isNotEmpty)
@@ -625,13 +664,16 @@ class _HomeShellState extends State<HomeShell> {
               subtitle: b.author == null ? null : Text(b.author!, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 11)),
               trailing: Text('${b.chapters.length} 章', style: TextStyle(color: JingjianColors.muted, fontSize: 12)),
               selected: _bookFilter == b.id,
-              onTap: () => setState(() {
-                _bookFilter = b.id;
-                _folderFilter = null;
-                _starredOnly = false;
-                _tagFilter = null;
-                if (!b.chapters.any((c) => c.id == _activeId)) _activeId = b.chapters.first.id;
-              }),
+              onTap: () {
+                setState(() {
+                  _bookFilter = b.id;
+                  _folderFilter = null;
+                  _starredOnly = false;
+                  _tagFilter = null;
+                  if (!b.chapters.any((c) => c.id == _activeId)) _activeId = b.chapters.first.id;
+                });
+                _closeDrawerIfAny();
+              },
             ),
           if (tags.isNotEmpty)
             Padding(
@@ -642,7 +684,10 @@ class _HomeShellState extends State<HomeShell> {
                     visualDensity: VisualDensity.compact,
                     label: Text('#${t.key} ${t.value}', style: const TextStyle(fontSize: 12)),
                     selected: _tagFilter == t.key,
-                    onSelected: (s) => setState(() => _tagFilter = s ? t.key : null),
+                    onSelected: (s) {
+                      setState(() => _tagFilter = s ? t.key : null);
+                      _closeDrawerIfAny();
+                    },
                   ),
               ]),
             ),
@@ -679,11 +724,14 @@ class _HomeShellState extends State<HomeShell> {
                 onPressed: () => _folderMenu(node.path),
               ),
             ]),
-            onTap: () => setState(() {
-              _bookFilter = null;
-              _folderFilter = node.path;
-              _expanded.add(node.path);
-            }),
+            onTap: () {
+              setState(() {
+                _bookFilter = null;
+                _folderFilter = node.path;
+                _expanded.add(node.path);
+              });
+              _closeDrawerIfAny();
+            },
             onLongPress: () => _folderMenu(node.path),
           ),
         ));
@@ -812,9 +860,13 @@ class _HomeShellState extends State<HomeShell> {
     final T0 = ThemeController.instance;
     final bar = AppBar(
       leading: IconButton(
-        tooltip: T0.sidebarCollapsed ? '展开文件夹栏' : '收起文件夹栏',
-        icon: Icon(T0.sidebarCollapsed ? Icons.menu : Icons.menu_open),
+        tooltip: wide ? (T0.sidebarCollapsed ? '展开文件夹栏' : '收起文件夹栏') : '文件夹与书架',
+        icon: Icon(wide ? (T0.sidebarCollapsed ? Icons.menu : Icons.menu_open) : Icons.menu),
         onPressed: () {
+          if (!wide) {
+            _scaffoldKey.currentState?.openDrawer();
+            return;
+          }
           T0.setCollapsed(sidebar: !T0.sidebarCollapsed);
           setState(() {});
         },
@@ -962,11 +1014,10 @@ class _HomeShellState extends State<HomeShell> {
           child: _noteList(),
         );
 
+    // 窄屏（手机）：列表全宽，文件夹/书架进抽屉；宽屏：侧栏 + 列表 + 编辑三栏。
+    // 纯按宽度自适应，不提供「强制平板/手机模式」开关。
     if (!wide) {
-      body = Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        sidebar(),
-        Expanded(child: _noteList()),
-      ]);
+      body = _noteList();
     } else {
       body = Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
         if (!_zen) sidebar(),
@@ -1013,7 +1064,24 @@ class _HomeShellState extends State<HomeShell> {
             _searchCtl.clear();
           });
         },
-        child: Focus(autofocus: true, child: Scaffold(appBar: _zen && wide ? null : bar, body: body)),
+        child: Focus(
+          autofocus: true,
+          child: Scaffold(
+            key: _scaffoldKey,
+            appBar: _zen && wide ? null : bar,
+            drawer: wide
+                ? null
+                : Drawer(
+                    width: (width * 0.86).clamp(260.0, 340.0),
+                    child: SafeArea(child: _folderPane()),
+                  ),
+            onDrawerChanged: (opened) {
+              // Selecting an item should close the drawer; folder pane setState already rebuilds.
+              if (!opened && mounted) setState(() {});
+            },
+            body: body,
+          ),
+        ),
       ),
     );
   }

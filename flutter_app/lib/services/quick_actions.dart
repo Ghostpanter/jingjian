@@ -18,7 +18,7 @@ class QuickActions extends ChangeNotifier {
   static const all = <QuickAction>[
     QuickAction('tts', '朗读', Icons.record_voice_over_outlined),
     QuickAction('search', '查找 Ctrl+F', Icons.search),
-    QuickAction('pane', '源码 / 分栏 / 预览（Ctrl+E）', Icons.vertical_split),
+    QuickAction('pane', '编辑 / 阅读切换（Ctrl+E）', Icons.vertical_split),
     QuickAction('star', '星标', Icons.star_border),
     QuickAction('export', '导出 / 分享', Icons.ios_share),
     QuickAction('folder', '移动到文件夹', Icons.drive_file_move_outline),

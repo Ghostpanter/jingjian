@@ -25,7 +25,8 @@ android {
 
     defaultConfig {
         applicationId = "com.ghostpanter.jingjian"
-        minSdk = flutter.minSdkVersion
+        // Android 9+ (API 28), same floor as 1.7.x / ColorOS tablets. target follows Flutter stable (36).
+        minSdk = maxOf(28, flutter.minSdkVersion)
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
         versionName = flutter.versionName
