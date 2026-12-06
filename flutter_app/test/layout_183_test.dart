@@ -48,44 +48,55 @@ void main() {
     await t.pump(const Duration(milliseconds: 500));
   }
 
-  for (final size in [const Size(1280, 800), const Size(400, 800)]) {
-    testWidgets('sidebar drag-to-collapse and button expand at ${size.width.toInt()}px', (t) async {
-      await t.runAsync(() async {});
-      await pump(t, size);
-      expect(find.text('全部笔记'), findsOneWidget);
-      final handle = find.byTooltip('拖动调整宽度，拖到最窄会收起；双击恢复').first;
-      await t.drag(handle, const Offset(-400, 0));
-      await t.pump(const Duration(seconds: 1));
-      expect(ThemeController.instance.sidebarCollapsed, true);
-      expect(find.text('全部笔记'), findsNothing);
-      await t.tap(find.byTooltip('展开文件夹栏'));
-      await t.pump();
-      expect(ThemeController.instance.sidebarCollapsed, false);
-      expect(find.text('全部笔记'), findsOneWidget);
-      // widen by dragging
-      await t.pump(const Duration(seconds: 1));
-      final before = ThemeController.instance.sidebarWidth;
-      final dx = size.width >= 720 ? 40.0 : -30.0;
-      await t.drag(find.byTooltip('拖动调整宽度，拖到最窄会收起；双击恢复').first, Offset(dx, 0));
-      await t.pump(const Duration(seconds: 1));
-      final after = ThemeController.instance.sidebarWidth;
-      if (size.width >= 720) {
-        expect(after, greaterThan(before));
-      } else {
-        expect(after, lessThanOrEqualTo(size.width * 0.45)); // phone: list keeps most of the width
-        expect(ThemeController.instance.sidebarCollapsed, false);
-      }
-      final prefs = await SharedPreferences.getInstance();
-      expect(prefs.getBool('jingjian.sidebar.collapsed.v1'), false);
-      if (size.width >= 720) {
-        await t.tap(find.byTooltip('收起笔记列表（编辑区全宽）'));
-        await t.pump();
-        expect(ThemeController.instance.listCollapsed, true);
-        await t.tap(find.byTooltip('展开笔记列表'));
-        await t.pump();
-      }
-      await t.pump(const Duration(seconds: 1));
-      t.view.reset();
-    });
-  }
+  testWidgets('tablet: sidebar drag-to-collapse and button expand at 1280px', (t) async {
+    await t.runAsync(() async {});
+    await pump(t, const Size(1280, 800));
+    expect(find.text('全部笔记'), findsOneWidget);
+    final handle = find.byTooltip('拖动调整宽度，拖到很窄松手会收起；双击恢复').first;
+    await t.drag(handle, const Offset(-400, 0));
+    await t.pump(const Duration(seconds: 1));
+    await t.pump(const Duration(milliseconds: 300));
+    await t.pump();
+    expect(ThemeController.instance.sidebarCollapsed, true);
+    expect(find.text('全部笔记'), findsNothing);
+    await t.tap(find.byTooltip('展开文件夹栏'));
+    await t.pump();
+    expect(ThemeController.instance.sidebarCollapsed, false);
+    expect(find.text('全部笔记'), findsOneWidget);
+    await t.pump(const Duration(seconds: 1));
+    await t.pump(const Duration(milliseconds: 300));
+    await t.pump();
+    final before = ThemeController.instance.sidebarWidth;
+    await t.drag(find.byTooltip('拖动调整宽度，拖到很窄松手会收起；双击恢复').first, const Offset(40, 0));
+    await t.pump(const Duration(seconds: 1));
+    await t.pump(const Duration(milliseconds: 300));
+    await t.pump();
+    expect(ThemeController.instance.sidebarWidth, greaterThan(before));
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.getBool('jingjian.sidebar.collapsed.v1'), false);
+    final listHandle = find.byTooltip('拖动调整宽度，拖到很窄松手会收起；双击恢复');
+    expect(listHandle, findsWidgets);
+    await t.drag(listHandle.at(1), const Offset(-500, 0));
+    await t.pump(const Duration(seconds: 1));
+    await t.pump(const Duration(milliseconds: 300));
+    expect(ThemeController.instance.listCollapsed, true);
+    await t.pump(const Duration(seconds: 1));
+    t.view.reset();
+  });
+
+  testWidgets('phone: folder drawer opens from menu; list is full width', (t) async {
+    await t.runAsync(() async {});
+    await pump(t, const Size(400, 800));
+    // Drawer content is not in the tree until opened.
+    expect(find.text('全部笔记'), findsNothing);
+    expect(find.text('测试'), findsOneWidget); // note list visible
+    await t.tap(find.byTooltip('文件夹与书架'));
+    await t.pumpAndSettle();
+    expect(find.text('全部笔记'), findsOneWidget);
+    await t.tap(find.text('全部笔记'));
+    await t.pumpAndSettle();
+    expect(find.text('全部笔记'), findsNothing); // drawer closed
+    expect(find.text('测试'), findsOneWidget);
+    t.view.reset();
+  });
 }

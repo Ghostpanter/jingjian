@@ -1,20 +1,22 @@
-# 静笺 Flutter（1.8.0）
+# 静笺 Flutter（1.8.5）
 
-原生 Flutter 客户端：编辑 / Markdown 预览 / 公式 / Mermaid，以及同步、文件夹树、图谱、图库、博客、电子书、TTS、导出。
+原生客户端：文章（编辑 / 阅读 / 朗读）与电子书（阅读 / 朗读）、同步、书架、图谱、图床、博客、导出。
 
 ## 平台
-- Android（正式签名 APK）
-- Linux / Windows / macOS / Web（`flutter create` 已启用平台目录）
+
+- Android（正式签名 APK，`minSdk 28`）
+- Linux / Web（随 Release 发布）
+- Windows / macOS 工程目录已启用，本仓库暂不提供官方安装包
 
 ## 开发
+
 ```bash
-cd flutter_app
 flutter pub get
-flutter run -d android   # 或 linux / chrome
 flutter test
+flutter run -d android
 flutter build apk --release
 ```
 
-签名属性读取 `/workspace/secrets/jingjian-key.properties`（本地勿提交）。
+签名：`/workspace/secrets/jingjian-key.properties`（本地路径，勿提交）。
 
-详见 `RELEASE_NOTES.md`。
+详见上级 `README.md` 与 GitHub Release 说明。

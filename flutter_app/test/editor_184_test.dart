@@ -74,14 +74,14 @@ void main() {
 
   testWidgets('status bar shows save state', (t) async {
     await open(t);
-    expect(find.text('已保存'), findsOneWidget);
+    expect(find.textContaining('已保存'), findsOneWidget);
     await t.enterText(editorField, '# 专注测试\n\n改了');
     await t.pump();
     expect(find.text('编辑中…'), findsOneWidget);
     await t.pump(const Duration(milliseconds: 400));
     await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 100)));
     await t.pump();
-    expect(find.text('已保存'), findsOneWidget);
+    expect(find.textContaining('已保存'), findsOneWidget);
   });
 
   testWidgets('"/" on an empty line opens the insert menu; pick replaces the slash', (t) async {
