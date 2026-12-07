@@ -4,6 +4,7 @@ import 'dart:typed_data';
 
 import 'package:fast_gbk/fast_gbk.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:jingjian/models/note.dart';
 import 'package:jingjian/services/app_prefs.dart';
 import 'package:jingjian/services/ebook_store.dart';
 import 'package:jingjian/services/external_body.dart';
@@ -78,7 +79,8 @@ void main() {
     final note = await LogImportService.instance.importBytes(Uint8List.fromList(utf8.encode(text)), 'small.log');
     expect(note.externalBody, isFalse);
     expect(note.content.contains('ERROR'), isTrue);
-    expect(note.content, text);
+    expect(note.title, 'small');
+    expect(note.content.contains(text.split('\n').first), isTrue);
   });
 
   test('GBK log is detected and decoded', () async {
@@ -119,5 +121,78 @@ void main() {
     );
     expect(note.isEbook, isFalse);
     expect(NoteStore.instance.allNotes.any((n) => n.id == note.id), isTrue);
+  });
+  test('bodyKeyFor ends with .body and never equals json key', () {
+    const id = '45ce55e0-00bf-43e7-b956-d738c22c4f54';
+    expect(NoteStore.bodyKeyFor(id), '$id.body');
+    expect(NoteStore.bodyKeyFor(id), isNot(NoteStore.keyFor(id)));
+    expect(NoteStore.keyFor(id), '$id.json');
+  });
+
+  test('title uses file name; body file is log text not note JSON', () async {
+    final f = File('${root.path}/app-server.log');
+    final buf = StringBuffer();
+    for (var i = 0; i < 100; i++) {
+      buf.writeln('2026-11-24 16:00:48.$i [http] INFO deer test $i');
+    }
+    buf.write('a' * (900 * 1024));
+    buf.writeln();
+    buf.writeln('END');
+    await f.writeAsString(buf.toString());
+    expect(await f.length(), greaterThan(kLogInlineMaxBytes));
+
+    final note = await LogImportService.instance.importFilePath(f.path, 'app-server.log');
+    expect(note.externalBody, isTrue);
+    expect(note.title, 'app-server');
+    expect(note.content.startsWith('app-server'), isTrue);
+    expect(looksLikeNoteJson(note.content), isFalse);
+
+    final bodyPath = NoteStore.instance.blobs!.pathFor(NoteStore.bodyKeyFor(note.id))!;
+    final jsonPath = NoteStore.instance.blobs!.pathFor(NoteStore.keyFor(note.id))!;
+    expect(bodyPath.endsWith('.body'), isTrue);
+    expect(jsonPath.endsWith('.json'), isTrue);
+    expect(bodyPath, isNot(jsonPath));
+
+    final raf = await File(bodyPath).open();
+    final head = Uint8List(80);
+    final nread = await raf.readInto(head);
+    await raf.close();
+    final sample = utf8.decode(head.sublist(0, nread));
+    expect(sample.startsWith('2026-11-24'), isTrue);
+    expect(looksLikeNoteJson(sample), isFalse);
+
+    final doc = await LogImportService.instance.openDocFor(note);
+    expect(doc, isNotNull);
+    expect(doc!.lineAt(0).startsWith('2026-11-24'), isTrue);
+    expect(doc.lineCount, greaterThan(50));
+  });
+
+  test('repair demotes notes with missing body (vc193)', () async {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final note = Note(
+      id: 'repair-me',
+      content: 'app.log\n\n2026-11-24 16:00:48 INFO only-preview',
+      createdAt: now,
+      updatedAt: now,
+      format: NoteFormat.txt,
+      externalBody: true,
+    );
+    await NoteStore.instance.insert(note);
+    final n = await LogImportService.instance.repairBrokenExternalBodies();
+    expect(n, greaterThanOrEqualTo(1));
+    final fixed = NoteStore.instance.byId('repair-me')!;
+    expect(fixed.externalBody, isFalse);
+    expect(fixed.content.contains('only-preview'), isTrue);
+  });
+
+  test('small log title is file name not first log line', () async {
+    final text = '2026-11-24 16:00:48.457 [http] INFO deer test1: 1\nsecond';
+    final note = await LogImportService.instance.importBytes(
+      Uint8List.fromList(utf8.encode(text)),
+      'OutQuery.log',
+    );
+    expect(note.externalBody, isFalse);
+    expect(note.title, 'OutQuery');
+    expect(note.content.contains('deer test1'), isTrue);
   });
 }

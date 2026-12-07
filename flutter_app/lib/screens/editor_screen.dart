@@ -123,6 +123,17 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
   String? _countFor;
   ({int chars, int words, int lines}) _count = (chars: 0, words: 0, lines: 0);
   ({int chars, int words, int lines}) get _liveCount {
+    final doc = _extDoc;
+    if (doc != null) {
+      final lines = doc.lineCount;
+      final key = 'ext:${doc.path}:$lines:${doc.byteLength}';
+      if (key != _countFor) {
+        _countFor = key;
+        // UTF-8 log ≈ byte length; avoid scanning every line on each rebuild.
+        _count = (chars: doc.byteLength, words: 0, lines: lines);
+      }
+      return _count;
+    }
     final t = _controller.text;
     if (!identical(t, _countFor)) {
       _countFor = t;
@@ -151,9 +162,22 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
     _controller = TextEditingController(text: (note?.externalBody ?? false) ? '' : (note?.content ?? ''));
     _previewText = note?.externalBody == true ? (note?.content ?? '') : _controller.text;
     if (note?.externalBody == true) {
-      LogImportService.instance.openDocFor(note!).then((doc) {
+      LogImportService.instance.openDocFor(note!).then((doc) async {
         if (!mounted) return;
-        setState(() => _extDoc = doc);
+        if (doc != null) {
+          setState(() => _extDoc = doc);
+          return;
+        }
+        // Body missing / was the note JSON (vc193): show recovered preview as a normal article.
+        final repaired = await LogImportService.instance.repairBrokenExternalBodies();
+        if (!mounted) return;
+        final fresh = _store.byId(widget.noteId);
+        _controller.text = fresh?.content ?? note.content;
+        _previewText = _controller.text;
+        setState(() => _extDoc = null);
+        if (repaired > 0) {
+          _snack('已修复 $repaired 条损坏的日志笔记（仅保留原先预览；完整内容请重新打开 .log）');
+        }
       });
     }
     _focus = FocusNode();
@@ -1851,11 +1875,9 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
     Widget body;
     if (_isEbook) {
       body = follow ?? preview;
-    } else if (_note?.externalBody == true) {
-      final doc = _extDoc;
-      final large = doc == null
-          ? const Center(child: CircularProgressIndicator())
-          : LargeTextEditor(
+    } else if (_note?.externalBody == true && _extDoc != null) {
+      final doc = _extDoc!;
+      final large = LargeTextEditor(
               key: _largeEditorKey,
               doc: doc,
               readOnly: _pane == _Pane.preview,
