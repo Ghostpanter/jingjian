@@ -26,6 +26,7 @@ import '../services/wiki_links.dart';
 import '../theme/app_theme.dart';
 import '../services/external_body.dart';
 import '../widgets/large_text_editor.dart';
+import '../widgets/log_text.dart';
 import '../widgets/markdown_preview.dart';
 import '../widgets/tts_follow_preview.dart';
 import 'image_library_screen.dart';
@@ -92,8 +93,12 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
   bool _findRegex = false;
   int _findIndex = 0;
   ExternalBodyDoc? _extDoc;
-  final _extJump = ValueNotifier<int?>(null);
-  int? _extHighlight;
+  final _extJump = ValueNotifier<LogJump?>(null);
+  LogJump? _extHighlight;
+  final _hScroll = ScrollController();
+  int _lastCaret = -1;
+  String? _colsFor;
+  int _colsCache = 0;
   final _largeEditorKey = GlobalKey<LargeTextEditorState>();
   bool _extFindOpen = false;
 
@@ -161,6 +166,7 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
     // External bodies stay on disk — never seed the TextEditingController with them.
     _controller = TextEditingController(text: (note?.externalBody ?? false) ? '' : (note?.content ?? ''));
     _previewText = note?.externalBody == true ? (note?.content ?? '') : _controller.text;
+    _controller.addListener(_revealCaretX);
     if (note?.externalBody == true) {
       LogImportService.instance.openDocFor(note!).then((doc) async {
         if (!mounted) return;
@@ -297,6 +303,7 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
     _replaceCtl.dispose();
     _findFocus.dispose();
     _extJump.dispose();
+    _hScroll.dispose();
     _flushExt();
     _saveReaderPos();
     // Leaving the reading page (back to list / switch note) stops TTS.
@@ -305,6 +312,56 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
       TtsService.instance.stop();
     }
     super.dispose();
+  }
+
+  /// No-wrap notes: keep the caret / find hit visible horizontally.
+  void _revealCaretX() {
+    if (!_hScroll.hasClients) return;
+    final n = _note;
+    if (n == null || !n.noWrap || n.isEbook) return;
+    final sel = _controller.selection;
+    if (!sel.isValid) return;
+    final text = _controller.text;
+    final start = sel.start.clamp(0, text.length);
+    var end = sel.end.clamp(0, text.length);
+    final key = start * 31 + end;
+    if (key == _lastCaret) return;
+    _lastCaret = key;
+    final lineStart = start == 0 ? 0 : text.lastIndexOf('\n', start - 1) + 1;
+    final nl = text.indexOf('\n', start);
+    if (nl >= 0 && end > nl) end = nl;
+    final col = displayCols(text.substring(lineStart, start));
+    final len = end > start ? displayCols(text.substring(start, end)) : 1;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_hScroll.hasClients) return;
+      final x = logRevealX(
+        col: col,
+        len: len,
+        offset: _hScroll.offset,
+        viewport: _hScroll.position.viewportDimension,
+        maxExtent: _hScroll.position.maxScrollExtent,
+      );
+      if (x != null) _hScroll.jumpTo(x);
+    });
+  }
+
+  int _inlineCols(String text) {
+    if (identical(text, _colsFor)) return _colsCache;
+    _colsFor = text;
+    var m = 0;
+    var start = 0;
+    while (start <= text.length) {
+      var end = text.indexOf('\n', start);
+      if (end < 0) end = text.length;
+      // Cheap bound: a line of L chars is at most 2*L columns.
+      if ((end - start) * 2 > m) {
+        final c = displayCols(text.substring(start, end));
+        if (c > m) m = c;
+      }
+      start = end + 1;
+    }
+    _colsCache = m;
+    return m;
   }
 
   void _onQuick() {
@@ -582,6 +639,11 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
             format: note.format == NoteFormat.txt ? NoteFormat.markdown : NoteFormat.txt));
         widget.onChanged?.call();
         setState(() {});
+      case 'wrap':
+        await _store.update(note.copyWith(noWrap: !note.noWrap));
+        widget.onChanged?.call();
+        _lastCaret = -1;
+        setState(() {});
       case 'star':
         await _store.toggleStar(widget.noteId);
         widget.onChanged?.call();
@@ -698,6 +760,8 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
                 CheckedPopupMenuItem(value: 'format', checked: _formatBar, child: const Text('格式工具栏')),
                 CheckedPopupMenuItem(
                     value: 'plain', checked: note.format == NoteFormat.txt, child: const Text('纯文本笔记')),
+                if (note.format == NoteFormat.txt && !note.externalBody)
+                  CheckedPopupMenuItem(value: 'wrap', checked: !note.noWrap, child: const Text('自动换行（关则可左右拖动）')),
                 const PopupMenuDivider(),
                 const PopupMenuItem(value: 'export', child: Text('导出 / 分享…')),
                 const PopupMenuItem(value: 'print', child: Text('打印 / 存为 PDF')),
@@ -1790,44 +1854,63 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
     final chapters = _chapters;
     final prev = _sibling(-1), next = _sibling(1);
 
+    final noWrap = note.noWrap && !_isEbook;
+    final field = TextField(
+      controller: _controller,
+      focusNode: _focus,
+      scrollController: _editorScroll,
+      maxLines: null,
+      expands: true,
+      keyboardType: TextInputType.multiline,
+      textAlignVertical: TextAlignVertical.top,
+      style: noWrap
+          ? logTextStyle().copyWith(height: 1.5)
+          : TextStyle(
+              fontSize: theme.fontSize,
+              height: 1.7,
+              color: JingjianColors.ink,
+              fontFamily: theme.fontFamily,
+            ),
+      cursorColor: JingjianColors.accent,
+      contentInsertionConfiguration: ContentInsertionConfiguration(
+        allowedMimeTypes: const ['image/png', 'image/jpeg', 'image/gif', 'image/webp'],
+        onContentInserted: (c) {
+          final data = c.data;
+          if (data != null && data.isNotEmpty) {
+            final ext = c.mimeType.split('/').last.replaceAll('jpeg', 'jpg');
+            _placeImage(data, 'paste-${DateTime.now().millisecondsSinceEpoch}.$ext');
+          }
+        },
+      ),
+      decoration: InputDecoration(
+        filled: false,
+        contentPadding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+        border: InputBorder.none,
+        enabledBorder: InputBorder.none,
+        focusedBorder: InputBorder.none,
+      ),
+      inputFormatters: note.format == NoteFormat.txt ? null : [_listFormatter, _slashFormatter],
+      onChanged: _onText,
+    );
     final editor = Container(
       key: _editorBoxKey,
       color: JingjianColors.paper,
-      child: TextField(
-        controller: _controller,
-        focusNode: _focus,
-        scrollController: _editorScroll,
-        maxLines: null,
-        expands: true,
-        keyboardType: TextInputType.multiline,
-        textAlignVertical: TextAlignVertical.top,
-        style: TextStyle(
-          fontSize: theme.fontSize,
-          height: 1.7,
-          color: JingjianColors.ink,
-          fontFamily: theme.fontFamily,
-        ),
-        cursorColor: JingjianColors.accent,
-        contentInsertionConfiguration: ContentInsertionConfiguration(
-          allowedMimeTypes: const ['image/png', 'image/jpeg', 'image/gif', 'image/webp'],
-          onContentInserted: (c) {
-            final data = c.data;
-            if (data != null && data.isNotEmpty) {
-              final ext = c.mimeType.split('/').last.replaceAll('jpeg', 'jpg');
-              _placeImage(data, 'paste-${DateTime.now().millisecondsSinceEpoch}.$ext');
-            }
-          },
-        ),
-        decoration: InputDecoration(
-          filled: false,
-          contentPadding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
-          border: InputBorder.none,
-          enabledBorder: InputBorder.none,
-          focusedBorder: InputBorder.none,
-        ),
-        inputFormatters: note.format == NoteFormat.txt ? null : [_listFormatter, _slashFormatter],
-        onChanged: _onText,
-      ),
+      child: noWrap
+          ? LayoutBuilder(builder: (context, c) {
+              // Wide enough for the longest line, so nothing wraps or is cut:
+              // drag sideways to see the right-hand side.
+              final w = logContentWidth(_inlineCols(_controller.text), c.maxWidth);
+              return Scrollbar(
+                controller: _hScroll,
+                notificationPredicate: (n) => n.depth == 0 && n.metrics.axis == Axis.horizontal,
+                child: SingleChildScrollView(
+                  controller: _hScroll,
+                  scrollDirection: Axis.horizontal,
+                  child: SizedBox(width: w, height: c.maxHeight, child: field),
+                ),
+              );
+            })
+          : field,
     );
 
     final isDesktop = !kIsWeb &&
@@ -1850,16 +1933,18 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
     // keystroke in a big note does not rebuild (and re-split) the preview.
     final th = ThemeController.instance;
     final previewKey = '${identityHashCode(_previewText)}|${_previewText.length}|${note.format}|'
-        '${JingjianColors.paper.toARGB32()}|${th.fontSize}|${th.fontFamily}|${th.oledActive}|${_isEbook}';
+        '${JingjianColors.paper.toARGB32()}|${th.fontSize}|${th.fontFamily}|${th.oledActive}|${_isEbook}|${note.noWrap}';
     if (_previewWidget == null || previewKey != _previewWidgetKey) {
       _previewWidgetKey = previewKey;
-      _previewWidget = MarkdownPreview(
-        content: _previewText,
-        plain: note.format == NoteFormat.txt,
-        reader: _isEbook,
-        controller: _isEbook ? _readerScroll : null,
-        onWikiTap: _openWiki,
-      );
+      _previewWidget = (note.noWrap && !_isEbook)
+          ? NoWrapTextView(text: _previewText)
+          : MarkdownPreview(
+              content: _previewText,
+              plain: note.format == NoteFormat.txt,
+              reader: _isEbook,
+              controller: _isEbook ? _readerScroll : null,
+              onWikiTap: _openWiki,
+            );
     }
     final preview = _previewWidget!;
 
@@ -1881,8 +1966,8 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
               key: _largeEditorKey,
               doc: doc,
               readOnly: _pane == _Pane.preview,
-              jumpToLine: _extJump,
-              highlightLine: _extHighlight,
+              jumpTo: _extJump,
+              highlight: _extHighlight,
               onDirty: () {
                 _debounce?.cancel();
                 _debounce = Timer(const Duration(milliseconds: 600), _flushExt);
@@ -1990,10 +2075,10 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
           LargeFindBar(
             doc: _extDoc!,
             onClose: () => setState(() => _extFindOpen = false),
-            onJump: (line) {
-              setState(() => _extHighlight = line);
+            onJump: (jump) {
+              setState(() => _extHighlight = jump);
               _extJump.value = null;
-              _extJump.value = line;
+              _extJump.value = jump;
             },
             onReplaced: () {
               _flushExt();

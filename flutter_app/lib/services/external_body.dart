@@ -19,6 +19,19 @@ const int kLogInlineMaxBytes = 768 * 1024;
 
 enum LogEncoding { utf8, gbk }
 
+/// Longest line (in half-width columns) we make horizontally scrollable.
+/// Longer lines are clipped at this width.
+const int kLogMaxCols = 30000;
+
+/// Display columns of [s]: wide (CJK etc.) code points count as 2.
+int displayCols(String s) {
+  var n = 0;
+  for (final r in s.runes) {
+    n += r >= 0x2E80 ? 2 : 1;
+  }
+  return n;
+}
+
 String logEncodingLabel(LogEncoding e) => e == LogEncoding.gbk ? 'GBK' : 'UTF-8';
 
 /// List/app-bar title: file name without `.log`, never the first log line.
@@ -91,6 +104,13 @@ class ExternalBodyDoc {
   Uint32List _starts = Uint32List(0);
   final Map<int, String> _dirty = {};
   bool _indexed = false;
+  int _maxCols = 0;
+
+  /// Longest line in display columns (from the byte index; exact for UTF-8).
+  int get maxLineCols {
+    _ensureIndex();
+    return _maxCols > kLogMaxCols ? kLogMaxCols : _maxCols;
+  }
 
   int get lineCount {
     _ensureIndex();
@@ -111,14 +131,26 @@ class ExternalBodyDoc {
       final starts = <int>[0];
       final buf = Uint8List(64 * 1024);
       var pos = 0;
+      var lineCols = 0;
+      var maxCols = 0;
       while (true) {
         final n = raf.readIntoSync(buf);
         if (n <= 0) break;
         for (var i = 0; i < n; i++) {
-          if (buf[i] == 0x0a) starts.add(pos + i + 1);
+          final b = buf[i];
+          if (b == 0x0a) {
+            starts.add(pos + i + 1);
+            if (lineCols > maxCols) maxCols = lineCols;
+            lineCols = 0;
+          } else if ((b & 0xC0) != 0x80) {
+            // UTF-8 lead byte: 3/4-byte sequences (CJK, emoji) are wide.
+            lineCols += b >= 0xE0 ? 2 : 1;
+          }
         }
         pos += n;
       }
+      if (lineCols > maxCols) maxCols = lineCols;
+      _maxCols = maxCols;
       // Trailing newline leaves a final empty start at EOF — keep it so the
       // last empty line is addressable when the file ends with \n.
       if (starts.last != pos && pos > 0) {
@@ -171,6 +203,8 @@ class ExternalBodyDoc {
     _ensureIndex();
     if (index < 0 || index >= _starts.length) return;
     _dirty[index] = text.replaceAll('\n', ' ').replaceAll('\r', '');
+    final c = displayCols(_dirty[index]!);
+    if (c > _maxCols) _maxCols = c;
   }
 
   bool get isDirty => _dirty.isNotEmpty;
@@ -324,6 +358,7 @@ class LogImportService {
       format: NoteFormat.txt,
       folder: folder,
       externalBody: true,
+      noWrap: true,
     );
     await store.insert(note);
     return note;
@@ -342,6 +377,7 @@ class LogImportService {
         updatedAt: now,
         format: NoteFormat.txt,
         folder: folder,
+        noWrap: true,
       );
       await store.insert(note);
       return note;
@@ -366,6 +402,7 @@ class LogImportService {
       format: NoteFormat.txt,
       folder: folder,
       externalBody: true,
+      noWrap: true,
     );
     await store.insert(note);
     return note;
