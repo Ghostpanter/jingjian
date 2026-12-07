@@ -21,7 +21,25 @@ enum LogEncoding { utf8, gbk }
 
 String logEncodingLabel(LogEncoding e) => e == LogEncoding.gbk ? 'GBK' : 'UTF-8';
 
-/// Detect UTF-8 vs GBK from a sample (BOM wins).
+/// List/app-bar title: file name without `.log`, never the first log line.
+String logTitleFromFileName(String fileName) {
+  var base = fileName.replaceAll('\\', '/').split('/').last.trim();
+  if (base.isEmpty) base = '日志';
+  return base.replaceAll(RegExp(r'\.log$', caseSensitive: false), '');
+}
+
+String _previewContent(String title, String preview, {int max = 8000}) {
+  final body = preview.trimLeft();
+  final text = body.isEmpty ? title : '$title\n\n$body';
+  return text.length > max ? text.substring(0, max) : text;
+}
+
+bool looksLikeNoteJson(String text) {
+  final s = text.trimLeft();
+  if (!s.startsWith('{')) return false;
+  return s.contains('"id"') && s.contains('"content"');
+}
+
 LogEncoding detectLogEncoding(Uint8List sample) {
   if (sample.length >= 3 && sample[0] == 0xef && sample[1] == 0xbb && sample[2] == 0xbf) {
     return LogEncoding.utf8;
@@ -295,13 +313,12 @@ class LogImportService {
     await _transcodeToUtf8File(f, File(dest), enc);
 
     final doc = await ExternalBodyDoc.open(dest);
-    final preview = doc.preview();
-    final titleLine = preview.split('\n').firstWhere((l) => l.trim().isNotEmpty, orElse: () => fileName);
-    final content = preview.isEmpty ? fileName : (preview.startsWith(titleLine) ? preview : '$titleLine\n$preview');
+    final title = logTitleFromFileName(fileName);
+    final content = _previewContent(title, doc.preview());
     final now = DateTime.now().millisecondsSinceEpoch;
     final note = Note(
       id: id,
-      content: content.length > 8000 ? content.substring(0, 8000) : content,
+      content: content,
       createdAt: now,
       updatedAt: now,
       format: NoteFormat.txt,
@@ -315,10 +332,12 @@ class LogImportService {
   Future<Note> _commitText(String text, String fileName, {String? folder, required int rawBytes}) async {
     final store = NoteStore.instance;
     final now = DateTime.now().millisecondsSinceEpoch;
+    final title = logTitleFromFileName(fileName);
     if (rawBytes <= kLogInlineMaxBytes && utf8.encode(text).length <= kLogInlineMaxBytes) {
+      final body = text.isEmpty ? '' : text;
       final note = Note(
         id: _uuid.v4(),
-        content: text.isEmpty ? fileName : text,
+        content: _previewContent(title, body, max: 1 << 30),
         createdAt: now,
         updatedAt: now,
         format: NoteFormat.txt,
@@ -339,10 +358,9 @@ class LogImportService {
     final dest = File(blobs.pathFor(bodyKey, create: true)!);
     await dest.writeAsString(text, encoding: utf8, flush: true);
     final doc = await ExternalBodyDoc.open(dest.path);
-    final preview = doc.preview();
     final note = Note(
       id: id,
-      content: preview.isEmpty ? fileName : (preview.length > 8000 ? preview.substring(0, 8000) : preview),
+      content: _previewContent(title, doc.preview()),
       createdAt: now,
       updatedAt: now,
       format: NoteFormat.txt,
@@ -398,8 +416,64 @@ class LogImportService {
   Future<ExternalBodyDoc?> openDocFor(Note note) async {
     if (!note.externalBody) return null;
     final blobs = NoteStore.instance.blobs;
-    final path = blobs?.pathFor(NoteStore.bodyKeyFor(note.id));
+    final bodyKey = NoteStore.bodyKeyFor(note.id);
+    final jsonKey = NoteStore.keyFor(note.id);
+    if (bodyKey == jsonKey) return null; // defensive: never open the note JSON as a body
+    final path = blobs?.pathFor(bodyKey);
     if (path == null || !File(path).existsSync()) return null;
+    // Guard against the vc193 bug that wrote the log into *.json then overwrote it.
+    final raf = await File(path).open();
+    try {
+      final head = Uint8List(64);
+      final got = await raf.readInto(head);
+      final sample = utf8.decode(head.sublist(0, got), allowMalformed: true);
+      if (looksLikeNoteJson(sample)) return null;
+    } finally {
+      await raf.close();
+    }
     return ExternalBodyDoc.open(path);
   }
+
+  /// Demote notes whose external body is missing or is the note JSON (vc193).
+  /// Recovers whatever remains in [Note.content] (preview, up to ~8KB).
+  /// Returns how many notes were repaired.
+  Future<int> repairBrokenExternalBodies() async {
+    final store = NoteStore.instance;
+    final blobs = store.blobs;
+    if (blobs == null) return 0;
+    var n = 0;
+    for (final note in List.of(store.rawAll)) {
+      if (!note.externalBody) continue;
+      final bodyKey = NoteStore.bodyKeyFor(note.id);
+      final path = blobs.pathFor(bodyKey);
+      var broken = path == null || !File(path).existsSync();
+      if (!broken) {
+        try {
+          final raf = await File(path!).open();
+          try {
+            final head = Uint8List(96);
+            final got = await raf.readInto(head);
+            if (looksLikeNoteJson(utf8.decode(head.sublist(0, got), allowMalformed: true))) broken = true;
+          } finally {
+            await raf.close();
+          }
+        } catch (_) {
+          broken = true;
+        }
+      }
+      if (!broken) continue;
+      var content = note.content;
+      if (looksLikeNoteJson(content)) {
+        try {
+          final map = jsonDecode(content);
+          if (map is Map && map['content'] is String) content = map['content'] as String;
+        } catch (_) {}
+      }
+      // If title was a log line, keep content as-is (best effort). User can reopen the file.
+      await store.update(note.copyWith(content: content, externalBody: false, updatedAt: DateTime.now().millisecondsSinceEpoch));
+      n++;
+    }
+    return n;
+  }
 }
+

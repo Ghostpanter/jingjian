@@ -92,7 +92,10 @@ class NoteStore {
   static String keyFor(String id) => RegExp(r'^[A-Za-z0-9_-]{1,100}$').hasMatch(id)
       ? '$id.json'
       : 'x-${base64Url.encode(utf8.encode(id)).replaceAll('=', '')}.json';
-  static String bodyKeyFor(String id) => keyFor(id).replaceFirst(RegExp(r'\\.json\$'), '.body');
+  static String bodyKeyFor(String id) {
+    final k = keyFor(id);
+    return k.endsWith('.json') ? '${k.substring(0, k.length - 5)}.body' : '$k.body';
+  }
   String _key(String id) => keyFor(id);
 
   Future<void> _persist(Note note) => _blobs!.write(_key(note.id), utf8.encode(jsonEncode(note.toJson())));

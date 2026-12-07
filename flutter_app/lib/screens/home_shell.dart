@@ -86,6 +86,12 @@ class _HomeShellState extends State<HomeShell> {
       if (mounted) warmLinkCache(_store.notes);
     });
     _listenIncoming();
+    LogImportService.instance.repairBrokenExternalBodies().then((n) {
+      if (n > 0 && mounted) {
+        setState(() {});
+        _snack('已自动修复 $n 条损坏的日志笔记（完整内容请重新打开原 .log 文件）');
+      }
+    });
   }
 
   Future<void> _listenIncoming() async {
