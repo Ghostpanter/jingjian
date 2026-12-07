@@ -1,3 +1,5 @@
+import '../services/title_clean.dart';
+
 class Note {
   Note({
     required this.id,
@@ -39,6 +41,8 @@ class Note {
   int? starredAt;
   int? openedAt;
 
+  bool get isEbook => isEbookBookId(bookId);
+
   bool get isTrashed {
     if (trashedAt == null) return false;
     if (restoredAt == null) return true;
@@ -66,8 +70,9 @@ class Note {
 
   String get title {
     final lead = _leadLines(1);
-    if (lead.isEmpty) return '未命名笔记';
-    return lead.first.replaceFirst(_headingPrefix, '').replaceAll(_inlineMarks, '').trim();
+    if (lead.isEmpty) return isEbookBookId(bookId) ? '未命名章节' : '未命名笔记';
+    final t = lead.first.replaceFirst(_headingPrefix, '').replaceAll(_inlineMarks, '').trim();
+    return isEbookBookId(bookId) ? cleanDisplayTitle(t) : t;
   }
 
   String get preview => _leadLines(3).skip(1).join(' · ');

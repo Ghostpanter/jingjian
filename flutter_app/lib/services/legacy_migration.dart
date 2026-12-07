@@ -8,6 +8,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/note.dart';
 import 'image_store.dart';
+import 'ebook_store.dart';
 import 'note_store.dart';
 
 /// 覆盖安装：把 1.7.x（Capacitor 版）留在 WebView 里的笔记、回收站、图片和设置
@@ -111,7 +112,7 @@ class LegacyMigration {
       } catch (_) {}
     }
 
-    final existing = {for (final n in st.allNotes) n.id: n};
+    final existing = {for (final n in [...st.rawAll, ...EbookStore.instance.allChapters]) n.id: n};
     var imported = 0;
     for (final n in incoming) {
       final have = existing[n.id];

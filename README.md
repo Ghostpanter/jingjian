@@ -21,9 +21,9 @@
 
 发布页：[Releases](https://github.com/Ghostpanter/jingjian/releases)
 
-- `jingjian-1.8.5.apk` — 安卓（包名 `com.ghostpanter.jingjian`，可覆盖安装）
-- `jingjian-1.8.5-linux-x64.tar.gz` — Linux 桌面
-- `jingjian-1.8.5-web.tar.gz` — 网页版（离线 CanvasKit，不解压到需登录的环境即可本地打开）
+- `jingjian-1.8.6.apk` — 安卓（包名 `com.ghostpanter.jingjian`，可覆盖安装）
+- `jingjian-1.8.6-linux-x64.tar.gz` — Linux 桌面
+- `jingjian-1.8.6-web.tar.gz` — 网页版（离线 CanvasKit，不解压到需登录的环境即可本地打开）
 
 本机笔记存在应用文档目录下的 `jingjian/`（不是系统「文档」里随便翻的明文文件夹）。需要明文 `.md` 时，在设置里打开「本地文件夹」同步。
 

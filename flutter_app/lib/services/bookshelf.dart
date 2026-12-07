@@ -4,6 +4,7 @@ import 'package:crypto/crypto.dart';
 
 import '../models/note.dart';
 import 'note_store.dart';
+import 'title_clean.dart';
 
 const ebookRoot = '电子书';
 
@@ -43,6 +44,7 @@ List<BookEntry> bookshelf(List<Note> notes) {
     var title = counts.isEmpty ? '' : (counts.entries.toList()..sort((a, b) => b.value.compareTo(a.value))).first.key;
     if (title.isEmpty) title = _folderTitle(chapters.first.folder);
     if (title.isEmpty) title = chapters.first.title;
+    title = cleanBookTitle(title);
     final author = chapters.map((c) => c.bookAuthor).firstWhere((a) => a != null && a.trim().isNotEmpty, orElse: () => null);
     books.add(BookEntry(id, title, author, chapters));
   });
@@ -75,7 +77,7 @@ bool isPureBookFolder(String path, List<Note> notes) {
 /// order as chapter order. Only metadata changes; text is untouched.
 Future<int> migrateLegacyBookFolders(NoteStore store) async {
   final groups = <String, List<Note>>{};
-  for (final n in store.allNotes) {
+  for (final n in store.rawAll) {
     if (n.bookId != null) continue;
     final t = _folderTitle(n.folder);
     if (t.isEmpty) continue;

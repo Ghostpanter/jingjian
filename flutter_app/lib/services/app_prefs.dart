@@ -15,6 +15,8 @@ class AppPrefs {
   static const _blogKey = 'jingjian.blog.v1';
   static const _publishedKey = 'jingjian.blog.published.v1';
   static const _extraFoldersKey = 'jingjian.folders.extra.v1';
+  static const _ebookProgressKey = 'jingjian.ebook.progress.v1';
+  static const _ebookExpandedKey = 'jingjian.ebook.toc.expanded.v1';
 
   Future<void> init() async {
     _prefs ??= await SharedPreferences.getInstance();
@@ -93,4 +95,68 @@ class AppPrefs {
   Future<void> writeExtraFolders(List<String> folders) async {
     await _prefs?.setString(_extraFoldersKey, jsonEncode(folders));
   }
+
+  /// bookId → {chapterId, offset}. Old installs may store a bare chapterId string.
+  Map<String, EbookReadingPos> _readEbookProgressMap() {
+    final raw = _prefs?.getString(_ebookProgressKey);
+    if (raw == null) return {};
+    try {
+      final map = jsonDecode(raw) as Map<String, dynamic>;
+      final out = <String, EbookReadingPos>{};
+      map.forEach((k, v) {
+        if (v is String) {
+          out[k] = EbookReadingPos(chapterId: v, offset: 0);
+        } else if (v is Map) {
+          final id = v['chapterId']?.toString() ?? '';
+          if (id.isEmpty) return;
+          final off = (v['offset'] as num?)?.toDouble() ?? 0;
+          out[k] = EbookReadingPos(chapterId: id, offset: off);
+        }
+      });
+      return out;
+    } catch (_) {
+      return {};
+    }
+  }
+
+  String? readEbookProgress(String bookId) => _readEbookProgressMap()[bookId]?.chapterId;
+
+  EbookReadingPos? readEbookReadingPos(String bookId) => _readEbookProgressMap()[bookId];
+
+  Future<void> writeEbookProgress(String bookId, String chapterId, {double offset = 0}) async {
+    final map = {
+      for (final e in _readEbookProgressMap().entries)
+        e.key: {'chapterId': e.value.chapterId, 'offset': e.value.offset},
+    };
+    map[bookId] = {'chapterId': chapterId, 'offset': offset < 0 ? 0 : offset};
+    await _prefs?.setString(_ebookProgressKey, jsonEncode(map));
+  }
+
+  Set<String> readExpandedBooks() {
+    final raw = _prefs?.getString(_ebookExpandedKey);
+    if (raw == null) return {};
+    try {
+      return (jsonDecode(raw) as List).map((e) => e.toString()).toSet();
+    } catch (_) {
+      return {};
+    }
+  }
+
+  Future<void> writeExpandedBooks(Set<String> ids) async {
+    await _prefs?.setString(_ebookExpandedKey, jsonEncode(ids.toList()));
+  }
+
+  Future<void> clearEbookProgress(String bookId) async {
+    final map = {
+      for (final e in _readEbookProgressMap().entries)
+        if (e.key != bookId) e.key: {'chapterId': e.value.chapterId, 'offset': e.value.offset},
+    };
+    await _prefs?.setString(_ebookProgressKey, jsonEncode(map));
+  }
+}
+
+class EbookReadingPos {
+  const EbookReadingPos({required this.chapterId, required this.offset});
+  final String chapterId;
+  final double offset;
 }

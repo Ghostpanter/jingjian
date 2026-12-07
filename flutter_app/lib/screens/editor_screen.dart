@@ -16,13 +16,16 @@ import '../services/export_service.dart';
 import '../services/folder_tree.dart';
 import '../services/image_store.dart';
 import '../services/note_history.dart';
+import '../services/ebook_store.dart';
 import '../services/note_store.dart';
 import '../services/note_text.dart';
 import '../services/quick_actions.dart';
 import '../services/tts_service.dart';
+import '../services/title_clean.dart';
 import '../services/wiki_links.dart';
 import '../theme/app_theme.dart';
 import '../widgets/markdown_preview.dart';
+import '../widgets/tts_follow_preview.dart';
 import 'image_library_screen.dart';
 import '../widgets/collab_dialog.dart';
 import 'blog_platforms_screen.dart';
@@ -70,6 +73,17 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
   StreamSubscription<String>? _ttsErrSub;
   _Pane _pane = _Pane.split;
   bool _ttsOn = false;
+  bool _handingOffTts = false;
+  bool _appForeground = true;
+  bool _followUi = true; // auto-scroll + highlight; paused when screen off / not on this page
+  int _ttsSentenceIndex = -1;
+  List<String> _ttsSentences = const [];
+  StreamSubscription? _ttsUtterSub;
+  final _ttsScroll = ScrollController();
+  final _readerScroll = ScrollController();
+  bool _readerPosRestored = false;
+  bool _ignoreReaderPosSave = false;
+
   bool _findOpen = false;
   bool _replaceOpen = false;
   bool _findCase = false;
@@ -110,7 +124,7 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
   }
   final _collab = CollabManager.instance;
 
-  bool get _isEbook => _note?.bookId != null;
+  bool get _isEbook => _note?.isEbook == true;
 
   /// 文章：编辑 / 阅读 / 朗读；电子书：阅读 / 朗读（无编辑）。
   String get _modeLabel {
@@ -124,11 +138,12 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
     super.initState();
     QuickActions.instance.addListener(_onQuick);
     QuickActions.instance.load();
-    final note = _store.byId(widget.noteId);
+    final note = _store.byId(widget.noteId) ?? EbookStore.instance.chapterById(widget.noteId);
     _controller = TextEditingController(text: note?.content ?? '');
     _previewText = _controller.text;
     _focus = FocusNode();
     _ttsSub = TtsService.instance.onComplete.listen((_) => _onSpeakDone());
+    _ttsUtterSub = TtsService.instance.onUtterance.listen(_onTtsUtterance);
     _ttsErrSub = TtsService.instance.onError.listen((e) {
       if (_ttsOn && mounted) {
         setState(() => _ttsOn = false);
@@ -153,9 +168,13 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
         setState(() => _pane = _Pane.preview);
         _snack('笔记很大（${((note!.content.length) / 1024).round()} KB），网页版先以预览打开；编辑会较慢，建议拆小或用桌面/手机版');
       }
-      final n = _store.byId(widget.noteId);
+      final n = _store.byId(widget.noteId) ?? EbookStore.instance.chapterById(widget.noteId);
       if (n != null) {
-        _store.update(n.copyWith(openedAt: DateTime.now().millisecondsSinceEpoch));
+        if (n.isEbook) {
+          EbookStore.instance.markOpened(n.id);
+        } else {
+          _store.update(n.copyWith(openedAt: DateTime.now().millisecondsSinceEpoch));
+        }
       }
       if (widget.autoSpeak) _toggleTts();
     });
@@ -192,6 +211,27 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
   void didChangeAppLifecycleState(AppLifecycleState state) {
     // Save pending keystrokes before Android may kill a backgrounded app.
     if (state != AppLifecycleState.resumed) _flush();
+    // TTS itself keeps running in the background (foreground service).
+    // Only the follow UI (scroll + highlight) pauses until we are visible
+    // again on this reading page.
+    if (state == AppLifecycleState.resumed) {
+      _appForeground = true;
+      if (_ttsOn) {
+        _followUi = true;
+        final u = TtsService.instance.currentUtterance;
+        if (u != null) _ttsSentenceIndex = u.index;
+        if (mounted) {
+          setState(() {});
+          WidgetsBinding.instance.addPostFrameCallback((_) => _scrollTtsToCurrent());
+        }
+      }
+    } else if (state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden) {
+      _saveReaderPos();
+      _appForeground = false;
+      _followUi = false;
+    }
   }
 
   @override
@@ -206,15 +246,23 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
     }
     _flush();
     _ttsSub?.cancel();
+    _ttsUtterSub?.cancel();
     _ttsErrSub?.cancel();
     _controller.dispose();
     _twTimer?.cancel();
     _editorScroll.dispose();
+    _ttsScroll.dispose();
+    _readerScroll.dispose();
     _focus.dispose();
     _findCtl.dispose();
     _replaceCtl.dispose();
     _findFocus.dispose();
-    if (_ttsOn) TtsService.instance.stop();
+    _saveReaderPos();
+    // Leaving the reading page (back to list / switch note) stops TTS.
+    // Screen-off / app background does not dispose this State, so TTS continues.
+    if (_ttsOn && !_handingOffTts) {
+      TtsService.instance.stop();
+    }
     super.dispose();
   }
 
@@ -222,9 +270,10 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
     if (mounted) setState(() {});
   }
 
-  Note? get _note => _store.byId(widget.noteId);
+  Note? get _note => _store.byId(widget.noteId) ?? EbookStore.instance.chapterById(widget.noteId);
 
   void _flush() {
+    if (_isEbook) return;
     if (_debounce?.isActive ?? false) {
       _debounce!.cancel();
       _save(_controller.text);
@@ -232,6 +281,7 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
   }
 
   Future<void> _save(String value) async {
+    if (_isEbook) return;
     final note = _store.byId(widget.noteId);
     if (note == null || note.content == value) return;
     await _store.update(note.copyWith(content: value, updatedAt: DateTime.now().millisecondsSinceEpoch));
@@ -340,8 +390,7 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
   List<Note> get _chapters {
     final book = _note?.bookId;
     if (book == null) return const [];
-    return _store.notes.where((n) => n.bookId == book).toList()
-      ..sort((a, b) => (a.chapterIndex ?? 0).compareTo(b.chapterIndex ?? 0));
+    return EbookStore.instance.chaptersOf(book);
   }
 
   Note? _sibling(int delta) {
@@ -354,9 +403,21 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
 
   void _onSpeakDone() {
     if (!mounted || !_ttsOn) return;
-    setState(() => _ttsOn = false);
     final next = _sibling(1);
-    if (TtsService.instance.autoNext && next != null) _open(next.id, speak: true);
+    if (TtsService.instance.autoNext && next != null) {
+      _handingOffTts = true;
+      setState(() {
+        _ttsOn = false;
+        _ttsSentenceIndex = -1;
+      });
+      _open(next.id, speak: true);
+      return;
+    }
+    setState(() {
+      _ttsOn = false;
+      _ttsSentenceIndex = -1;
+      _ttsSentences = const [];
+    });
   }
 
   Future<void> _splitChapter() async {
@@ -419,7 +480,11 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
       case 'tts':
         await _toggleTts();
       case 'search':
-        _findOpen ? _closeFind() : _openFind();
+        if (_isEbook) {
+          await _searchInBook();
+        } else {
+          _findOpen ? _closeFind() : _openFind();
+        }
       case 'pane':
         _cyclePane();
       case 'list':
@@ -469,8 +534,16 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
         await _splitChapter();
       case 'merge':
         await _mergeNext();
+      case 'bookSearch':
+        await _searchInBook();
+      case 'removeBook':
+        await _removeBook();
       case 'trash':
-        await _trash();
+        if (_isEbook) {
+          await _removeBook();
+        } else {
+          await _trash();
+        }
     }
   }
 
@@ -479,20 +552,16 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
     return switch (id) {
       'tts' => (_ttsOn ? Icons.stop_circle_outlined : a.icon, _ttsOn ? '停止朗读' : a.label),
       'pane' => (
-          _isEbook
-              ? (_ttsOn ? Icons.stop_circle_outlined : Icons.menu_book_outlined)
-              : switch (_pane) {
-                  _Pane.edit => Icons.edit_note,
-                  _Pane.split => Icons.vertical_split,
-                  _Pane.preview => Icons.visibility_outlined,
-                },
-          _isEbook
-              ? (_ttsOn ? '停止朗读' : '阅读 / 朗读')
-              : switch (_pane) {
-                  _Pane.edit => '编辑模式',
-                  _Pane.split => '分栏（编辑+阅读）',
-                  _Pane.preview => '阅读模式',
-                },
+          switch (_pane) {
+            _Pane.split => Icons.vertical_split,
+            _Pane.edit => Icons.edit_note,
+            _Pane.preview => Icons.menu_book_outlined,
+          },
+          switch (_pane) {
+            _Pane.split => '当前：分栏（编辑+预览），点击切换',
+            _Pane.edit => '当前：仅编辑，点击切换',
+            _Pane.preview => '当前：仅阅读，点击切换',
+          },
         ),
       'star' => (note.starred ? Icons.star : Icons.star_border, note.starred ? '取消星标' : '加星标'),
       'focus' => (a.icon, _focusMode ? '退出专注模式' : a.label),
@@ -508,20 +577,31 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
     final qa = QuickActions.instance;
     const ebookHidden = {
       'pane', 'format', 'pasteImage', 'replace', 'publish', 'focus', 'palette',
+      'folder', 'star', 'search', 'list',
     };
-    final ids = qa.enabled
-        .where((id) => id != 'collab' && (id != 'list' || widget.embedded))
-        .where((id) => !_isEbook || !ebookHidden.contains(id))
-        .toList();
+    final ids = [
+      'tts',
+      ...qa.enabled.where((id) =>
+          id != 'tts' &&
+          id != 'collab' &&
+          (id != 'list' || widget.embedded) &&
+          (!_isEbook || !ebookHidden.contains(id))),
+    ];
     return Flexible(
       flex: 0,
       child: LayoutBuilder(builder: (ctx, c) {
         // Leave at least ~40% of the bar for the title on narrow screens.
+        // Always keep the TTS button visible; drop other actions first.
         final w = MediaQuery.sizeOf(ctx).width;
         final room = (w * (w < 600 ? 0.6 : 0.7)).clamp(96.0, 48.0 * (ids.length + 1));
-        final n = QuickActions.fit(room, ids.length);
+        final n = QuickActions.fit(room, ids.length).clamp(1, ids.length);
         final shown = ids.take(n).toList();
-        final hidden = ids.skip(n).toSet();
+        if (!shown.contains('tts')) {
+          shown
+            ..removeLast()
+            ..insert(0, 'tts');
+        }
+        final hidden = ids.skip(shown.length).toSet();
         return Row(mainAxisSize: MainAxisSize.min, children: [
           for (final id in shown)
             Builder(builder: (_) {
@@ -536,38 +616,47 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
             tooltip: '更多',
             onSelected: _runAction,
             itemBuilder: (_) => [
-              for (final id in ['tts', if (!_isEbook) 'search', if (!_isEbook) 'pane'])
-                if (!shown.contains(id))
-                  PopupMenuItem(value: id, child: Text(_actionLook(id, note).$2)),
-              if (hidden.contains('list'))
-                PopupMenuItem(value: 'list', child: Text(_actionLook('list', note).$2)),
-              const PopupMenuItem(value: 'outline', child: Text('大纲')),
-              if (!_isEbook) const PopupMenuItem(value: 'links', child: Text('双链 / 反向链接')),
-              const PopupMenuItem(value: 'count', child: Text('字数统计')),
-              if (!_isEbook) const PopupMenuItem(value: 'history', child: Text('历史版本')),
-              if (!_isEbook) const PopupMenuItem(value: 'palette', child: Text('命令面板  Ctrl+Shift+P')),
-              if (!_isEbook)
+              if (_isEbook) ...[
+                if (!shown.contains('tts'))
+                  PopupMenuItem(value: 'tts', child: Text(_ttsOn ? '停止朗读' : '朗读')),
+                const PopupMenuItem(value: 'bookSearch', child: Text('书内搜索')),
+                const PopupMenuItem(value: 'outline', child: Text('目录')),
+                const PopupMenuDivider(),
+                const PopupMenuItem(value: 'export', child: Text('导出…')),
+                const PopupMenuItem(value: 'print', child: Text('打印 / 存为 PDF')),
+                const PopupMenuDivider(),
+                const PopupMenuItem(value: 'removeBook', child: Text('从书架移除')),
+              ] else ...[
+                for (final id in ['tts', 'search', 'pane'])
+                  if (!shown.contains(id))
+                    PopupMenuItem(value: id, child: Text(_actionLook(id, note).$2)),
+                if (hidden.contains('list'))
+                  PopupMenuItem(value: 'list', child: Text(_actionLook('list', note).$2)),
+                const PopupMenuItem(value: 'outline', child: Text('大纲')),
+                const PopupMenuItem(value: 'links', child: Text('双链 / 反向链接')),
+                const PopupMenuItem(value: 'count', child: Text('字数统计')),
+                const PopupMenuItem(value: 'history', child: Text('历史版本')),
+                const PopupMenuItem(value: 'palette', child: Text('命令面板  Ctrl+Shift+P')),
                 CheckedPopupMenuItem(value: 'focus', checked: _focusMode, child: const Text('专注模式  F11')),
-              if (!_isEbook) const PopupMenuItem(value: 'replace', child: Text('查找替换')),
-              if (!_isEbook)
+                const PopupMenuItem(value: 'replace', child: Text('查找替换')),
                 CheckedPopupMenuItem(value: 'format', checked: _formatBar, child: const Text('格式工具栏')),
-              if (!_isEbook)
                 CheckedPopupMenuItem(
                     value: 'plain', checked: note.format == NoteFormat.txt, child: const Text('纯文本笔记')),
-              const PopupMenuDivider(),
-              const PopupMenuItem(value: 'export', child: Text('导出 / 分享…')),
-              const PopupMenuItem(value: 'print', child: Text('打印 / 存为 PDF')),
-              if (!_isEbook) const PopupMenuItem(value: 'publish', child: Text('发布到博客…')),
-              if (!_isEbook && (_inCollab || collabAvailable()))
-                PopupMenuItem(value: 'collab', child: Text(_inCollab ? '协作中…' : '多人协作…')),
-              if (!_isEbook) const PopupMenuItem(value: 'pasteImage', child: Text('粘贴图片')),
-              const PopupMenuItem(value: 'folder', child: Text('移动到文件夹')),
-              PopupMenuItem(value: 'star', child: Text(note.starred ? '取消星标' : '加星标')),
-              if (!_isEbook) const PopupMenuItem(value: 'split', child: Text('在光标处拆分章节')),
-              if (!_isEbook && next != null) const PopupMenuItem(value: 'merge', child: Text('与下一章合并')),
-              const PopupMenuDivider(),
-              if (!_isEbook) const PopupMenuItem(value: 'customize', child: Text('自定义快捷栏…')),
-              const PopupMenuItem(value: 'trash', child: Text('移到回收站')),
+                const PopupMenuDivider(),
+                const PopupMenuItem(value: 'export', child: Text('导出 / 分享…')),
+                const PopupMenuItem(value: 'print', child: Text('打印 / 存为 PDF')),
+                const PopupMenuItem(value: 'publish', child: Text('发布到博客…')),
+                if (_inCollab || collabAvailable())
+                  PopupMenuItem(value: 'collab', child: Text(_inCollab ? '协作中…' : '多人协作…')),
+                const PopupMenuItem(value: 'pasteImage', child: Text('粘贴图片')),
+                const PopupMenuItem(value: 'folder', child: Text('移动到文件夹')),
+                PopupMenuItem(value: 'star', child: Text(note.starred ? '取消星标' : '加星标')),
+                const PopupMenuItem(value: 'split', child: Text('在光标处拆分章节')),
+                if (next != null) const PopupMenuItem(value: 'merge', child: Text('与下一章合并')),
+                const PopupMenuDivider(),
+                const PopupMenuItem(value: 'customize', child: Text('自定义快捷栏…')),
+                const PopupMenuItem(value: 'trash', child: Text('移到回收站')),
+              ],
             ],
           ),
         ]);
@@ -576,6 +665,78 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
   }
 
   // ---------- actions ----------
+
+  Future<void> _searchInBook() async {
+    final bookId = _note?.bookId;
+    if (bookId == null) return;
+    final ctl = TextEditingController();
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) {
+        var hits = EbookStore.instance.searchInBook(bookId, '');
+        return StatefulBuilder(builder: (ctx, setLocal) {
+          return AlertDialog(
+            title: const Text('书内搜索'),
+            content: SizedBox(
+              width: 420,
+              height: 420,
+              child: Column(children: [
+                TextField(
+                  controller: ctl,
+                  autofocus: true,
+                  decoration: const InputDecoration(hintText: '搜索章节标题或正文'),
+                  onChanged: (q) => setLocal(() => hits = EbookStore.instance.searchInBook(bookId, q)),
+                ),
+                const SizedBox(height: 8),
+                Expanded(
+                  child: ListView.builder(
+                    itemCount: hits.length,
+                    itemBuilder: (_, i) {
+                      final c = hits[i];
+                      return ListTile(
+                        dense: true,
+                        title: Text(c.title, maxLines: 1, overflow: TextOverflow.ellipsis),
+                        subtitle: Text('第 ${(c.chapterIndex ?? 0) + 1} 章', style: TextStyle(color: JingjianColors.muted, fontSize: 12)),
+                        selected: c.id == widget.noteId,
+                        onTap: () {
+                          Navigator.pop(ctx);
+                          if (c.id != widget.noteId) _open(c.id);
+                        },
+                      );
+                    },
+                  ),
+                ),
+              ]),
+            ),
+            actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('关闭'))],
+          );
+        });
+      },
+    );
+    ctl.dispose();
+  }
+
+  Future<void> _removeBook() async {
+    final bookId = _note?.bookId;
+    final title = _note?.bookTitle ?? '这本书';
+    if (bookId == null) return;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('从书架移除？'),
+        content: Text('《$title》会从本机书架删除，笔记不受影响。'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
+          TextButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('移除')),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    await TtsService.instance.stop();
+    await EbookStore.instance.removeBook(bookId);
+    widget.onChanged?.call();
+    if (!widget.embedded && mounted) Navigator.of(context).pop();
+  }
 
   Future<void> _trash() async {
     final ok = await showDialog<bool>(
@@ -597,24 +758,17 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
   }
 
   void _cyclePane() {
-    if (_isEbook) {
-      // 电子书没有编辑态：在阅读与朗读间切换。
-      if (_ttsOn) {
-        setState(() => _ttsOn = false);
-        TtsService.instance.stop();
-      } else {
-        _toggleTts();
-      }
-      return;
-    }
+    if (_isEbook) return;
     setState(() {
       _pane = switch (_pane) {
-        _Pane.edit => _Pane.split,
-        _Pane.split => _Pane.preview,
-        _Pane.preview => _Pane.edit,
+        _Pane.split => _Pane.edit,
+        _Pane.edit => _Pane.preview,
+        _Pane.preview => _Pane.split,
       };
       if (_ttsOn && _pane != _Pane.preview) {
         _ttsOn = false;
+        _ttsSentenceIndex = -1;
+        _ttsSentences = const [];
         TtsService.instance.stop();
       }
     });
@@ -639,51 +793,114 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
     }
   }
 
-  Widget _modeChips() {
-    Widget chip(String id, String label, IconData icon) {
-      final on = switch (id) {
-        'speak' => _ttsOn,
-        'read' => !_ttsOn && _pane == _Pane.preview,
-        'edit' => !_ttsOn && _pane != _Pane.preview,
-        _ => false,
-      };
-      return Padding(
-        padding: const EdgeInsets.only(right: 6),
-        child: FilterChip(
-          visualDensity: const VisualDensity(horizontal: -2, vertical: -2),
-          materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-          selected: on,
-          showCheckmark: false,
-          avatar: Icon(icon, size: 15, color: on ? JingjianColors.accent : JingjianColors.muted),
-          label: Text(label, style: TextStyle(fontSize: 12, color: on ? JingjianColors.accent : JingjianColors.ink)),
-          selectedColor: JingjianColors.accent.withValues(alpha: 0.14),
-          backgroundColor: JingjianColors.overlay,
-          side: BorderSide(color: on ? JingjianColors.accent : JingjianColors.border),
-          onSelected: (_) => _setMode(id),
-        ),
-      );
+
+  void _onTtsUtterance(TtsUtterance u) {
+    _ttsSentenceIndex = u.index;
+    if (!_followUi || !_appForeground || !mounted) return;
+    setState(() {});
+    WidgetsBinding.instance.addPostFrameCallback((_) => _scrollTtsToCurrent());
+  }
+
+  void _scrollTtsToCurrent() {
+    // Visibility is handled by TtsFollowPreview's GlobalKey + ensureVisible.
+  }
+
+
+  void _saveReaderPos() {
+    if (!_isEbook || _ignoreReaderPosSave) return;
+    final n = _note;
+    if (n == null || n.bookId == null) return;
+    // Prefer the visual reader offset; TTS follow uses a different controller
+    // and must not overwrite the place the user left.
+    double off = 0;
+    if (_ttsOn && _followUi && _ttsScroll.hasClients) {
+      // Foreground follow: keep TTS position only while user is watching.
+      off = _ttsScroll.offset;
+    } else if (_readerScroll.hasClients) {
+      off = _readerScroll.offset;
+    } else {
+      return;
     }
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        if (!_isEbook) chip('edit', '编辑', Icons.edit_note),
-        chip('read', '阅读', Icons.menu_book_outlined),
-        chip('speak', _ttsOn ? '朗读中' : '朗读', _ttsOn ? Icons.stop_circle_outlined : Icons.record_voice_over_outlined),
-      ],
-    );
+    EbookStore.instance.saveOffset(n.id, off);
+  }
+
+  void _restoreReaderPos() {
+    if (_readerPosRestored || !_isEbook) return;
+    final n = _note;
+    if (n == null || n.bookId == null) return;
+    final off = EbookStore.instance.lastOffset(n.bookId!, n.id);
+    if (off <= 0) {
+      _readerPosRestored = true;
+      return;
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final c = _ttsOn ? _ttsScroll : _readerScroll;
+      if (!c.hasClients) {
+        // Layout not ready; try once more next frame.
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted || _readerPosRestored) return;
+          final c2 = _ttsOn ? _ttsScroll : _readerScroll;
+          if (!c2.hasClients) {
+            _readerPosRestored = true;
+            return;
+          }
+          _ignoreReaderPosSave = true;
+          c2.jumpTo(off.clamp(0, c2.position.maxScrollExtent));
+          _ignoreReaderPosSave = false;
+          _readerPosRestored = true;
+        });
+        return;
+      }
+      _ignoreReaderPosSave = true;
+      c.jumpTo(off.clamp(0, c.position.maxScrollExtent));
+      _ignoreReaderPosSave = false;
+      _readerPosRestored = true;
+    });
+  }
+
+  String get _ttsTitle {
+    final n = _note;
+    if (n == null) return '静笺';
+    if (n.isEbook) {
+      final book = (n.bookTitle ?? '').trim();
+      return book.isNotEmpty ? book : n.title;
+    }
+    return n.title;
   }
 
   Future<void> _toggleTts() async {
     if (_ttsOn) {
-      setState(() => _ttsOn = false);
+      setState(() {
+        _ttsOn = false;
+        _ttsSentenceIndex = -1;
+        _ttsSentences = const [];
+      });
       await TtsService.instance.stop();
       return;
     }
-    setState(() => _ttsOn = true);
-    final err = await TtsService.instance.start(_controller.text);
+    if (_pane != _Pane.preview) setState(() => _pane = _Pane.preview);
+    setState(() {
+      _ttsOn = true;
+      _followUi = true;
+      _appForeground = true;
+      _ttsSentenceIndex = 0;
+      _handingOffTts = false;
+    });
+    final err = await TtsService.instance.start(_controller.text, title: _ttsTitle);
     if (!mounted) return;
+    if (err == null) {
+      setState(() {
+        _ttsSentences = List<String>.from(TtsService.instance.sessionSentences);
+        _ttsSentenceIndex = _ttsSentences.isEmpty ? -1 : 0;
+      });
+    }
     if (err != null) {
-      setState(() => _ttsOn = false);
+      setState(() {
+        _ttsOn = false;
+        _ttsSentenceIndex = -1;
+        _ttsSentences = const [];
+      });
       _ttsProblem(err);
     } else if (TtsService.instance.lastError != null) {
       _ttsProblem(TtsService.instance.lastError!);
@@ -1305,7 +1522,7 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
       _findCtl.text = sel.textInside(_controller.text);
     }
     if (_isEbook) {
-      _snack('电子书为阅读模式，请用系统查找或大纲跳转');
+      _searchInBook();
       return;
     }
     setState(() {
@@ -1566,26 +1783,37 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
     // keystroke in a big note does not rebuild (and re-split) the preview.
     final th = ThemeController.instance;
     final previewKey = '${identityHashCode(_previewText)}|${_previewText.length}|${note.format}|'
-        '${JingjianColors.paper.toARGB32()}|${th.fontSize}|${th.fontFamily}|${th.oledActive}';
+        '${JingjianColors.paper.toARGB32()}|${th.fontSize}|${th.fontFamily}|${th.oledActive}|${_isEbook}';
     if (_previewWidget == null || previewKey != _previewWidgetKey) {
       _previewWidgetKey = previewKey;
       _previewWidget = MarkdownPreview(
         content: _previewText,
         plain: note.format == NoteFormat.txt,
+        reader: _isEbook,
+        controller: _isEbook ? _readerScroll : null,
         onWikiTap: _openWiki,
       );
     }
     final preview = _previewWidget!;
 
+    final follow = _ttsOn && _ttsSentences.isNotEmpty
+        ? TtsFollowPreview(
+            sentences: _ttsSentences,
+            currentIndex: _followUi ? _ttsSentenceIndex : -1,
+            controller: _ttsScroll,
+            reader: _isEbook,
+          )
+        : null;
+
     Widget body;
     if (_isEbook) {
-      body = preview;
+      body = follow ?? preview;
     } else {
       switch (_pane) {
         case _Pane.edit:
           body = editorWithPaste;
         case _Pane.preview:
-          body = preview;
+          body = follow ?? preview;
         case _Pane.split:
           body = LayoutBuilder(
             builder: (context, constraints) {
@@ -1606,6 +1834,22 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
       }
     }
 
+    if (_isEbook) {
+      _restoreReaderPos();
+      body = NotificationListener<ScrollNotification>(
+        onNotification: (n) {
+          if (_ignoreReaderPosSave) return false;
+          // User (or foreground) settled on a visual offset — persist it.
+          // Skip updates driven purely by background TTS follow (followUi false).
+          if (_ttsOn && !_followUi) return false;
+          if (n is ScrollEndNotification || n is UserScrollNotification) {
+            _saveReaderPos();
+          }
+          return false;
+        },
+        child: body,
+      );
+    }
     body = KeyedSubtree(key: _bodyKey, child: body);
     final count = _liveCount;
     final content = Column(
@@ -1623,14 +1867,25 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
                     onPressed: () => Navigator.of(context).pop(),
                     icon: const Icon(Icons.arrow_back),
                   ),
+                if (_isEbook)
+                  Padding(
+                    padding: const EdgeInsets.only(right: 6),
+                    child: Icon(Icons.menu_book, size: 18, color: JingjianColors.accent),
+                  ),
                 Expanded(
                   child: Padding(
-                    padding: EdgeInsets.only(left: widget.embedded ? 12 : 0),
+                    padding: EdgeInsets.only(left: widget.embedded && !_isEbook ? 12 : 0),
                     child: Text(
-                      note.title,
+                      _isEbook && (note.bookTitle ?? '').isNotEmpty
+                          ? '${cleanBookTitle(note.bookTitle!)} · ${note.title}'
+                          : note.title,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 16),
+                      style: TextStyle(
+                        fontWeight: FontWeight.w600,
+                        fontSize: _isEbook ? 15 : 16,
+                        color: JingjianColors.ink,
+                      ),
                     ),
                   ),
                 ),
@@ -1649,17 +1904,6 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
             ),
           ),
         ),
-        // 模式条单独一行，避免窄屏顶栏挤爆。
-        Material(
-          color: JingjianColors.surface,
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(8, 0, 8, 6),
-            child: Align(alignment: Alignment.centerLeft, child: SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: _modeChips(),
-            )),
-          ),
-        ),
         Divider(height: 1, color: JingjianColors.border),
         if (_findOpen) ...[_findBar(), Divider(height: 1, color: JingjianColors.border)],
         if (!_isEbook && _formatBar && _pane != _Pane.preview && note.format != NoteFormat.txt) _formatButtons(),
@@ -1671,7 +1915,7 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
             padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
             child: Row(
               children: [
-                if (chapters.length > 1) ...[
+                if (_isEbook || chapters.length > 1) ...[
                   IconButton(
                     tooltip: '上一章',
                     visualDensity: VisualDensity.compact,
@@ -1689,31 +1933,38 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
                     icon: const Icon(Icons.chevron_right),
                   ),
                 ],
-                Expanded(
-                  child: Align(
-                    alignment: Alignment.centerRight,
-                    child: Text(
-                      _isEbook
-                          ? (_ttsOn ? '朗读中' : '阅读模式')
-                          : ((_debounce?.isActive ?? false) ? '编辑中…' : '$_modeLabel · 已保存'),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      textAlign: TextAlign.right,
-                      style: TextStyle(fontSize: 12, color: JingjianColors.muted),
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                Flexible(
-                  child: InkWell(
-                    onTap: _showCount,
-                    child: Text('${count.chars} 字 · ${count.lines} 行',
+                if (!_isEbook) ...[
+                  Expanded(
+                    child: Align(
+                      alignment: Alignment.centerRight,
+                      child: Text(
+                        (_debounce?.isActive ?? false) ? '编辑中…' : '$_modeLabel · 已保存',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         textAlign: TextAlign.right,
-                        style: TextStyle(fontSize: 12, color: JingjianColors.muted)),
+                        style: TextStyle(fontSize: 12, color: JingjianColors.muted),
+                      ),
+                    ),
                   ),
-                ),
+                  const SizedBox(width: 8),
+                  Flexible(
+                    child: InkWell(
+                      onTap: _showCount,
+                      child: Text('${count.chars} 字 · ${count.lines} 行',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          textAlign: TextAlign.right,
+                          style: TextStyle(fontSize: 12, color: JingjianColors.muted)),
+                    ),
+                  ),
+                ] else if (_ttsOn)
+                  Expanded(
+                    child: Text('朗读中',
+                        textAlign: TextAlign.right,
+                        style: TextStyle(fontSize: 12, color: JingjianColors.accent)),
+                  )
+                else
+                  const Spacer(),
               ],
             ),
           ),

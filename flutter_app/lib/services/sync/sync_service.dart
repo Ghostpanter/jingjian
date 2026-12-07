@@ -2,6 +2,7 @@ import '../../models/note.dart';
 import '../../models/sync_config.dart';
 import '../app_prefs.dart';
 import '../note_store.dart';
+import '../title_clean.dart';
 import 'sync_adapter.dart';
 import 'sync_merge.dart';
 
@@ -31,10 +32,14 @@ class SyncService {
     try {
       final adapter = createAdapter(config);
       final remote = await adapter.list();
+      // Ebooks are a separate library: they never enter note merge or conflict UI.
+      bool article(Note n) => !isEbookBookId(n.bookId);
+      final localNotes = local.where(article).toList();
+      final remoteNotes = remote.where(article).toList();
       final prefs = AppPrefs.instance;
       final merged = mergeNotes(MergeInput(
-        local: local,
-        remote: remote,
+        local: localNotes,
+        remote: remoteNotes,
         tombstones: prefs.readTombstones(),
         activeId: activeId,
         protectActive: protectActive,
@@ -46,7 +51,7 @@ class SyncService {
         await adapter.remove(id);
       }
       await prefs.writeTombstones(merged.tombstones);
-      final unchanged = notesFingerprint(local) == notesFingerprint(merged.notes);
+      final unchanged = notesFingerprint(localNotes) == notesFingerprint(merged.notes);
       final conflicted = merged.conflicts.length;
       status = SyncStatus(
         state: 'ok',

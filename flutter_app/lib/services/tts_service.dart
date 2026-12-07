@@ -7,6 +7,13 @@ import 'package:flutter/services.dart' show MethodChannel;
 import 'package:flutter_tts/flutter_tts.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+class TtsUtterance {
+  const TtsUtterance({required this.index, required this.total, required this.text});
+  final int index;
+  final int total;
+  final String text;
+}
+
 /// System TTS (Android TextToSpeech / AVSpeech / SAPI / speech-dispatcher / Web Speech).
 /// Mirrors old reader-tts settings: rate, language, auto-continue next chapter.
 class TtsService {
@@ -21,9 +28,21 @@ class TtsService {
   String lang = 'auto';
   bool autoNext = true;
   final _done = StreamController<void>.broadcast();
+  final _progress = StreamController<TtsUtterance>.broadcast();
 
   /// Fires when an utterance finishes naturally (not on stop()).
   Stream<void> get onComplete => _done.stream;
+
+  /// Fires when each spoken sentence/utterance starts (for follow scroll + highlight).
+  Stream<TtsUtterance> get onUtterance => _progress.stream;
+
+  /// Last started utterance (kept even when the UI follow mode is paused).
+  TtsUtterance? currentUtterance;
+  List<String> sessionSentences = const [];
+
+  String? _sessionTitle;
+  static const _keepAlive = MethodChannel('jingjian/tts');
+  bool _keepAliveOn = false;
 
   Future<void> loadPrefs() async {
     final p = await SharedPreferences.getInstance();
@@ -79,6 +98,35 @@ class TtsService {
       rest = rest.substring(cut).trim();
     }
     if (rest.isNotEmpty) out.add(rest);
+    return out;
+  }
+
+  /// Prefer sentence-sized utterances so highlight/scroll stay aligned.
+  /// Falls back to [chunks] for very long runs without punctuation.
+  static List<String> sentences(String text, {int max = 180}) {
+    final raw = text.replaceAll('\r\n', '\n').trim();
+    if (raw.isEmpty) return const [];
+    final pieces = <String>[];
+    final buf = StringBuffer();
+    for (final r in raw.runes) {
+      buf.writeCharCode(r);
+      final ch = String.fromCharCode(r);
+      if (ch == '\n' || '。！？!?；;'.contains(ch)) {
+        final s = buf.toString().trim();
+        if (s.isNotEmpty) pieces.add(s);
+        buf.clear();
+      }
+    }
+    final tail = buf.toString().trim();
+    if (tail.isNotEmpty) pieces.add(tail);
+    final out = <String>[];
+    for (final p in pieces) {
+      if (p.length <= max) {
+        out.add(p);
+      } else {
+        out.addAll(chunks(p, max: max));
+      }
+    }
     return out;
   }
 
@@ -196,9 +244,10 @@ class TtsService {
   /// Checks the engine and starts speaking in the background. Returns null when
   /// speech started, otherwise a Chinese reason. [onComplete] fires after the
   /// last chunk finishes naturally.
-  Future<String?> start(String text) async {
+  Future<String?> start(String text, {String? title}) async {
     await init();
     lastError = null;
+    _sessionTitle = (title ?? '').trim();
     final cleaned = speakable(text);
     if (cleaned.isEmpty) return '没有可朗读的文字';
     final android = !kIsWeb && Platform.isAndroid;
@@ -259,25 +308,35 @@ class TtsService {
     }
     final parts = <(String?, String)>[
       for (final (tag, t) in plan)
-        for (final c in chunks(t)) (tag, c),
+        for (final c in sentences(t)) (tag, c),
     ];
     final gen = ++_gen;
     speaking = true;
+    currentUtterance = null;
+    sessionSentences = [for (final p in parts) p.$2];
+    await _startKeepAlive(_sessionTitle ?? '');
     unawaited(_run(parts, gen));
     return null;
   }
 
   Future<void> _run(List<(String?, String)> parts, int gen) async {
     String? cur;
-    for (final (tag, part) in parts) {
+    final total = parts.length;
+    final android = !kIsWeb && Platform.isAndroid;
+    for (var i = 0; i < parts.length; i++) {
+      final (tag, part) = parts[i];
       if (gen != _gen || !speaking) return;
+      final u = TtsUtterance(index: i, total: total, text: part);
+      currentUtterance = u;
+      if (!_progress.isClosed) _progress.add(u);
       dynamic r;
       try {
         if (tag != null && tag != cur) {
           await _tts.setLanguage(tag);
           cur = tag;
         }
-        r = await _tts.speak(part);
+        // Request audio focus on Android so background playback keeps going.
+        r = android ? await _tts.speak(part, focus: true) : await _tts.speak(part);
       } catch (e) {
         r = 0;
       }
@@ -286,13 +345,45 @@ class TtsService {
         speaking = false;
         lastError ??= '语音引擎拒绝朗读（返回 $r）';
         _errors.add(lastError!);
+        await _stopKeepAlive();
         return;
       }
     }
     if (gen == _gen && speaking) {
       speaking = false;
+      currentUtterance = null;
       _done.add(null);
+      await _stopKeepAlive();
     }
+  }
+
+  Future<void> _startKeepAlive(String title) async {
+    if (kIsWeb || !Platform.isAndroid) return;
+    try {
+      await _keepAlive.invokeMethod('startKeepAlive', {'title': title});
+      _keepAliveOn = true;
+      _keepAlive.setMethodCallHandler((call) async {
+        if (call.method == 'stopFromNotification') {
+          await stop();
+        }
+      });
+    } catch (_) {}
+  }
+
+  Future<void> _stopKeepAlive() async {
+    if (!_keepAliveOn) return;
+    _keepAliveOn = false;
+    try {
+      await _keepAlive.invokeMethod('stopKeepAlive');
+    } catch (_) {}
+  }
+
+  Future<void> updateKeepAliveTitle(String title) async {
+    _sessionTitle = title.trim();
+    if (!_keepAliveOn || kIsWeb || !Platform.isAndroid) return;
+    try {
+      await _keepAlive.invokeMethod('updateKeepAlive', {'title': _sessionTitle});
+    } catch (_) {}
   }
 
   final _errors = StreamController<String>.broadcast();
@@ -328,8 +419,11 @@ class TtsService {
   Future<void> stop() async {
     speaking = false;
     _gen++;
+    currentUtterance = null;
+    sessionSentences = const [];
     try {
       await _tts.stop();
     } catch (_) {}
+    await _stopKeepAlive();
   }
 }
