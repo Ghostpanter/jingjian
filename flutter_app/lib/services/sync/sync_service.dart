@@ -33,7 +33,7 @@ class SyncService {
       final adapter = createAdapter(config);
       final remote = await adapter.list();
       // Ebooks are a separate library: they never enter note merge or conflict UI.
-      bool article(Note n) => !isEbookBookId(n.bookId);
+      bool article(Note n) => !isEbookBookId(n.bookId) && !n.externalBody;
       final localNotes = local.where(article).toList();
       final remoteNotes = remote.where(article).toList();
       final prefs = AppPrefs.instance;

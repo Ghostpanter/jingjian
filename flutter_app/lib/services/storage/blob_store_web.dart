@@ -35,6 +35,7 @@ class BlobStore {
 
   List<String> get keys => _cache.keys.toList();
   bool has(String key) => _cache.containsKey(key);
+  String? pathFor(String key, {bool create = false}) => null;
   Uint8List? readSync(String key) => _cache[key];
   int? sizeOf(String key) => _cache[key]?.length;
 

@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'dart:async';
 
 import 'package:file_picker/file_picker.dart';
@@ -11,6 +12,7 @@ import '../services/bookshelf.dart';
 import '../services/app_prefs.dart';
 import '../services/ebook_service.dart';
 import '../services/ebook_store.dart';
+import '../services/external_body.dart';
 import '../services/export_service.dart';
 import '../services/folder_tree.dart';
 import '../services/import_service.dart';
@@ -506,6 +508,65 @@ class _HomeShellState extends State<HomeShell> {
     }
     setState(() {});
     _snack('已导入 $count 篇笔记');
+  }
+
+
+  Future<void> _openLog() async {
+    final result = await FilePicker.platform.pickFiles(
+      type: FileType.custom,
+      allowedExtensions: const ['log'],
+      withData: false,
+      withReadStream: true,
+    );
+    if (result == null || result.files.isEmpty) return;
+    final f = result.files.first;
+    final size = f.size;
+    if (size > kLogMaxBytes) {
+      _snack(LogTooLargeException(size).toString());
+      return;
+    }
+    try {
+      final Note note;
+      if (f.path != null && f.path!.isNotEmpty) {
+        note = await LogImportService.instance.importFilePath(f.path!, f.name, folder: _folderFilter);
+      } else if (f.readStream != null) {
+        final tmp = File('${Directory.systemTemp.path}/jingjian-log-${DateTime.now().millisecondsSinceEpoch}.log');
+        final sink = tmp.openWrite();
+        var written = 0;
+        try {
+          await for (final chunk in f.readStream!) {
+            written += chunk.length;
+            if (written > kLogMaxBytes) {
+              await sink.close();
+              try { await tmp.delete(); } catch (_) {}
+              throw LogTooLargeException(written);
+            }
+            sink.add(chunk);
+          }
+        } finally {
+          await sink.close();
+        }
+        note = await LogImportService.instance.importFilePath(tmp.path, f.name, folder: _folderFilter);
+        try { await tmp.delete(); } catch (_) {}
+      } else if (f.bytes != null) {
+        note = await LogImportService.instance.importBytes(
+          Uint8List.fromList(f.bytes!),
+          f.name,
+          folder: _folderFilter,
+        );
+      } else {
+        _snack('无法读取日志文件');
+        return;
+      }
+      setState(() {
+        _bookFilter = null;
+        _activeId = note.id;
+      });
+      _openNote(note.id);
+      _snack(note.externalBody ? '已打开日志「${note.title}」（大文件，正文外置）' : '已打开日志「${note.title}」');
+    } catch (e) {
+      _snack(e.toString().replaceFirst('Exception: ', ''));
+    }
   }
 
   Future<void> _importEbook() async {
@@ -1037,6 +1098,8 @@ class _HomeShellState extends State<HomeShell> {
                 await _importFiles();
               case 'ebook':
                 await _importEbook();
+              case 'log':
+                await _openLog();
               case 'exportAll':
                 await _exportNotes(_filtered, title: _folderFilter?.split('/').last ?? '静笺笔记');
               case 'trash':
@@ -1064,6 +1127,7 @@ class _HomeShellState extends State<HomeShell> {
             const PopupMenuItem(value: 'images', child: Text('图片库')),
             const PopupMenuItem(value: 'import', child: Text('导入 Markdown / TXT / ZIP')),
             const PopupMenuItem(value: 'ebook', child: Text('导入电子书（EPUB/MOBI/AZW3/FB2）')),
+            const PopupMenuItem(value: 'log', child: Text('打开日志（.log，最大 100MB）')),
             const PopupMenuItem(value: 'exportAll', child: Text('导出当前列表…')),
             if (collabAvailable()) const PopupMenuItem(value: 'join', child: Text('加入协作…')),
             const PopupMenuItem(value: 'pull', child: Text('从博客拉回文章…')),

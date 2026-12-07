@@ -24,6 +24,8 @@ import '../services/tts_service.dart';
 import '../services/title_clean.dart';
 import '../services/wiki_links.dart';
 import '../theme/app_theme.dart';
+import '../services/external_body.dart';
+import '../widgets/large_text_editor.dart';
 import '../widgets/markdown_preview.dart';
 import '../widgets/tts_follow_preview.dart';
 import 'image_library_screen.dart';
@@ -89,6 +91,12 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
   bool _findCase = false;
   bool _findRegex = false;
   int _findIndex = 0;
+  ExternalBodyDoc? _extDoc;
+  final _extJump = ValueNotifier<int?>(null);
+  int? _extHighlight;
+  final _largeEditorKey = GlobalKey<LargeTextEditorState>();
+  bool _extFindOpen = false;
+
   bool _formatBar = true;
   bool _imageBusy = false;
   bool _focusMode = false;
@@ -139,8 +147,15 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
     QuickActions.instance.addListener(_onQuick);
     QuickActions.instance.load();
     final note = _store.byId(widget.noteId) ?? EbookStore.instance.chapterById(widget.noteId);
-    _controller = TextEditingController(text: note?.content ?? '');
-    _previewText = _controller.text;
+    // External bodies stay on disk — never seed the TextEditingController with them.
+    _controller = TextEditingController(text: (note?.externalBody ?? false) ? '' : (note?.content ?? ''));
+    _previewText = note?.externalBody == true ? (note?.content ?? '') : _controller.text;
+    if (note?.externalBody == true) {
+      LogImportService.instance.openDocFor(note!).then((doc) {
+        if (!mounted) return;
+        setState(() => _extDoc = doc);
+      });
+    }
     _focus = FocusNode();
     _ttsSub = TtsService.instance.onComplete.listen((_) => _onSpeakDone());
     _ttsUtterSub = TtsService.instance.onUtterance.listen(_onTtsUtterance);
@@ -257,6 +272,8 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
     _findCtl.dispose();
     _replaceCtl.dispose();
     _findFocus.dispose();
+    _extJump.dispose();
+    _flushExt();
     _saveReaderPos();
     // Leaving the reading page (back to list / switch note) stops TTS.
     // Screen-off / app background does not dispose this State, so TTS continues.
@@ -274,10 +291,25 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
 
   void _flush() {
     if (_isEbook) return;
+    _flushExt();
     if (_debounce?.isActive ?? false) {
       _debounce!.cancel();
       _save(_controller.text);
     }
+  }
+
+  Future<void> _flushExt() async {
+    final doc = _extDoc;
+    if (doc == null || !doc.isDirty) return;
+    await doc.flush();
+    final note = _store.byId(widget.noteId);
+    if (note == null) return;
+    final preview = doc.preview();
+    await _store.update(note.copyWith(
+      content: preview.length > 8000 ? preview.substring(0, 8000) : preview,
+      updatedAt: DateTime.now().millisecondsSinceEpoch,
+    ));
+    widget.onChanged?.call();
   }
 
   Future<void> _save(String value) async {
@@ -887,6 +919,10 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
       _ttsSentenceIndex = 0;
       _handingOffTts = false;
     });
+    if (_extDoc != null) {
+      _snack('大日志正文在外部文件中，暂不支持朗读');
+      return;
+    }
     final err = await TtsService.instance.start(_controller.text, title: _ttsTitle);
     if (!mounted) return;
     if (err == null) {
@@ -1525,6 +1561,13 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
       _searchInBook();
       return;
     }
+    if (_extDoc != null) {
+      setState(() {
+        _extFindOpen = true;
+        if (_pane == _Pane.preview) _pane = _Pane.edit;
+      });
+      return;
+    }
     setState(() {
       _findOpen = true;
       _replaceOpen = replace || _replaceOpen;
@@ -1808,6 +1851,22 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
     Widget body;
     if (_isEbook) {
       body = follow ?? preview;
+    } else if (_note?.externalBody == true) {
+      final doc = _extDoc;
+      final large = doc == null
+          ? const Center(child: CircularProgressIndicator())
+          : LargeTextEditor(
+              key: _largeEditorKey,
+              doc: doc,
+              readOnly: _pane == _Pane.preview,
+              jumpToLine: _extJump,
+              highlightLine: _extHighlight,
+              onDirty: () {
+                _debounce?.cancel();
+                _debounce = Timer(const Duration(milliseconds: 600), _flushExt);
+              },
+            );
+      body = follow ?? large;
     } else {
       switch (_pane) {
         case _Pane.edit:
@@ -1905,6 +1964,22 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
           ),
         ),
         Divider(height: 1, color: JingjianColors.border),
+        if (_extFindOpen && _extDoc != null) ...[
+          LargeFindBar(
+            doc: _extDoc!,
+            onClose: () => setState(() => _extFindOpen = false),
+            onJump: (line) {
+              setState(() => _extHighlight = line);
+              _extJump.value = null;
+              _extJump.value = line;
+            },
+            onReplaced: () {
+              _flushExt();
+              setState(() {});
+            },
+          ),
+          Divider(height: 1, color: JingjianColors.border),
+        ],
         if (_findOpen) ...[_findBar(), Divider(height: 1, color: JingjianColors.border)],
         if (!_isEbook && _formatBar && _pane != _Pane.preview && note.format != NoteFormat.txt) _formatButtons(),
         Expanded(child: body),

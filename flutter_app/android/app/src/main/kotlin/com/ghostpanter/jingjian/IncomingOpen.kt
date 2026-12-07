@@ -145,6 +145,7 @@ object IncomingOpen {
         return when {
             lower.endsWith(".md") || lower.endsWith(".markdown") -> "text/markdown"
             lower.endsWith(".txt") -> "text/plain"
+            lower.endsWith(".log") -> "text/x-log"
             lower.endsWith(".epub") -> "application/epub+zip"
             lower.endsWith(".mobi") || lower.endsWith(".prc") -> "application/x-mobipocket-ebook"
             lower.endsWith(".azw") || lower.endsWith(".azw3") -> "application/vnd.amazon.mobi8-ebook"
@@ -162,6 +163,75 @@ object IncomingOpen {
         if (lower.endsWith(".md") || lower.endsWith(".markdown") || lower.endsWith(".txt")) return true
         val m = (mime ?: "").lowercase()
         return m.startsWith("text/") || m == "application/markdown" || m == "text/markdown" || m == "text/x-markdown"
+    }
+
+    private const val LOG_MAX_BYTES = 100L * 1024L * 1024L
+
+    fun isLogName(name: String, mime: String?): Boolean {
+        val lower = name.lowercase()
+        if (lower.endsWith(".log")) return true
+        val m = (mime ?: "").lowercase()
+        return m == "text/x-log" || m == "text/log"
+    }
+
+    /**
+     * Stream a content Uri into the app cache without buffering the whole
+     * file. Returns path/name/size/mime, or throws if over [LOG_MAX_BYTES].
+     */
+    fun stageToCache(activity: Activity, uriString: String, fallbackName: String?): Map<String, Any?> {
+        val uri = Uri.parse(uriString)
+        try {
+            activity.contentResolver.takePersistableUriPermission(
+                uri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION,
+            )
+        } catch (_: SecurityException) {
+        }
+        val name = queryDisplayName(activity, uri, fallbackName)
+        val mime = queryMime(activity, uri, name)
+        // Prefer OpenableColumns.SIZE when available.
+        var declared = -1L
+        var cursor: Cursor? = null
+        try {
+            cursor = activity.contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)
+            if (cursor != null && cursor.moveToFirst()) {
+                val i = cursor.getColumnIndex(OpenableColumns.SIZE)
+                if (i >= 0 && !cursor.isNull(i)) declared = cursor.getLong(i)
+            }
+        } catch (_: Exception) {
+        } finally {
+            cursor?.close()
+        }
+        if (declared > LOG_MAX_BYTES) {
+            throw IllegalArgumentException("日志文件过大（${declared} 字节），上限 100MB")
+        }
+        val dir = java.io.File(activity.cacheDir, "incoming-logs")
+        if (!dir.exists()) dir.mkdirs()
+        val dest = java.io.File(dir, "log-${System.currentTimeMillis()}-${name.replace(Regex("[^A-Za-z0-9._-]"), "_")}")
+        var written = 0L
+        activity.contentResolver.openInputStream(uri).use { input ->
+            requireNotNull(input) { "无法打开文件" }
+            dest.outputStream().use { out ->
+                val buf = ByteArray(64 * 1024)
+                while (true) {
+                    val n = input.read(buf)
+                    if (n < 0) break
+                    written += n
+                    if (written > LOG_MAX_BYTES) {
+                        dest.delete()
+                        throw IllegalArgumentException("日志文件过大，上限 100MB")
+                    }
+                    out.write(buf, 0, n)
+                }
+            }
+        }
+        return mapOf(
+            "uri" to uri.toString(),
+            "name" to name,
+            "mime" to mime,
+            "path" to dest.absolutePath,
+            "size" to written,
+        )
     }
 
     private fun readAll(activity: Activity, uri: Uri): ByteArray {

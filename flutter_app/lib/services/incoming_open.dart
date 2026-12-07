@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import '../models/note.dart';
 import 'ebook_service.dart';
 import 'image_store.dart';
+import 'external_body.dart';
 import 'import_service.dart';
 import 'note_store.dart';
 
@@ -74,6 +75,27 @@ class IncomingOpen {
     if (uri == null || uri.isEmpty) return null;
     final name = (payload['name'] as String?) ?? '未命名';
     final mime = (payload['mime'] as String?) ?? '';
+
+    final looksLog = LogImportService.instance.isLogName(name) ||
+        mime.toLowerCase().contains('log');
+    if (looksLog) {
+      try {
+        final raw = await _methods.invokeMethod<dynamic>('stageUri', {'uri': uri, 'name': name});
+        if (raw is! Map) return IncomingResult(message: '无法读取日志');
+        final staged = Map<String, dynamic>.from(raw);
+        final path = staged['path'] as String?;
+        final fileName = (staged['name'] as String?) ?? name;
+        final size = (staged['size'] as num?)?.toInt() ?? 0;
+        if (path == null) return IncomingResult(message: '无法读取日志');
+        if (size > kLogMaxBytes) {
+          return IncomingResult(message: LogTooLargeException(size).toString());
+        }
+        final note = await LogImportService.instance.importFilePath(path, fileName);
+        return IncomingResult(message: '已打开日志「${note.title}」', openNoteId: note.id);
+      } catch (e) {
+        return IncomingResult(message: e.toString().replaceFirst('Exception: ', '').replaceFirst('IllegalArgumentException: ', ''));
+      }
+    }
 
     Map<String, dynamic> file;
     try {

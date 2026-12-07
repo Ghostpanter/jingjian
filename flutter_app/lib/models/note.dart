@@ -20,6 +20,7 @@ class Note {
     this.starred = false,
     this.starredAt,
     this.openedAt,
+    this.externalBody = false,
   });
 
   final String id;
@@ -40,6 +41,8 @@ class Note {
   bool starred;
   int? starredAt;
   int? openedAt;
+  /// Body lives in a sibling `.body` blob; [content] is preview only.
+  bool externalBody;
 
   bool get isEbook => isEbookBookId(bookId);
 
@@ -96,6 +99,7 @@ class Note {
         if (starred) 'starred': true,
         if (starredAt != null) 'starredAt': starredAt,
         if (openedAt != null) 'openedAt': openedAt,
+        if (externalBody) 'externalBody': true,
       };
 
   factory Note.fromJson(Map<String, dynamic> json) {
@@ -118,6 +122,7 @@ class Note {
       starred: json['starred'] == true,
       starredAt: (json['starredAt'] as num?)?.toInt(),
       openedAt: (json['openedAt'] as num?)?.toInt(),
+      externalBody: json['externalBody'] == true,
     );
   }
 
@@ -141,6 +146,7 @@ class Note {
     bool? starred,
     int? starredAt,
     int? openedAt,
+    bool? externalBody,
   }) {
     return Note(
       id: id,
@@ -161,6 +167,7 @@ class Note {
       starred: starred ?? this.starred,
       starredAt: starredAt ?? this.starredAt,
       openedAt: openedAt ?? this.openedAt,
+      externalBody: externalBody ?? this.externalBody,
     );
   }
 }

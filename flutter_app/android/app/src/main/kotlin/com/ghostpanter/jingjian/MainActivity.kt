@@ -211,6 +211,19 @@ class MainActivity : FlutterActivity() {
                         result.error("read", e.message ?: "无法读取文件", null)
                     }
                 }
+                "stageUri" -> {
+                    val uri = call.argument<String>("uri")
+                    if (uri.isNullOrBlank()) {
+                        result.error("missing", "缺少文件", null)
+                        return@setMethodCallHandler
+                    }
+                    try {
+                        val name = call.argument<String>("name")
+                        result.success(IncomingOpen.stageToCache(this, uri, name))
+                    } catch (e: Exception) {
+                        result.error("stage", e.message ?: "无法读取文件", null)
+                    }
+                }
                 else -> result.notImplemented()
             }
         }
