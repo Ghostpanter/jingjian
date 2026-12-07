@@ -24,6 +24,7 @@ import '../widgets/collab_dialog.dart';
 import '../widgets/pane_resizer.dart';
 import '../services/sync/sync_service.dart';
 import '../theme/app_theme.dart';
+import '../widgets/toc_reveal_scroll.dart';
 import 'editor_screen.dart';
 import 'graph_screen.dart';
 import 'image_library_screen.dart';
@@ -57,7 +58,7 @@ class _HomeShellState extends State<HomeShell> {
 
   Timer? _warmTimer;
   final _scaffoldKey = GlobalKey<ScaffoldState>();
-  final _tocCurrentKey = GlobalKey();
+  final _tocAnchorKey = GlobalKey();
 
   @override
   void dispose() {
@@ -73,6 +74,11 @@ class _HomeShellState extends State<HomeShell> {
     super.initState();
     final list = _sorted(_store.notes);
     if (list.isNotEmpty) _activeId = list.first.id;
+    // Books whose TOC was left open stay open across restarts.
+    final known = EbookStore.instance.books.map((b) => b.id).toSet();
+    for (final id in AppPrefs.instance.readExpandedBooks()) {
+      if (known.contains(id)) _expanded.add('book:$id');
+    }
     _maybeAutoSync();
     _warmTimer = Timer(const Duration(seconds: 4), () {
       if (mounted) warmLinkCache(_store.notes);
@@ -96,7 +102,10 @@ class _HomeShellState extends State<HomeShell> {
     if (r.openNoteId != null) {
       final n = _lookup(r.openNoteId!);
       if (n?.isEbook == true) {
-        setState(() => _bookFilter = n!.bookId);
+        setState(() {
+          _bookFilter = n!.bookId;
+          _setBookExpanded(n.bookId!, true);
+        });
       }
       _openNote(r.openNoteId!, speak: r.speak);
     }
@@ -105,6 +114,36 @@ class _HomeShellState extends State<HomeShell> {
   void _closeDrawerIfAny() {
     final s = _scaffoldKey.currentState;
     if (s?.isDrawerOpen == true) s!.closeDrawer();
+  }
+
+  bool _bookOpen(String id) => _expanded.contains('book:$id');
+
+  void _setBookExpanded(String id, bool on) {
+    if (on) {
+      _expanded.add('book:$id');
+    } else {
+      _expanded.remove('book:$id');
+    }
+    final ids = {for (final e in _expanded) if (e.startsWith('book:')) e.substring(5)};
+    AppPrefs.instance.writeExpandedBooks(ids);
+  }
+
+  /// The chapter the TOC should highlight: last read (persisted), else the
+  /// active note when it belongs to the book.
+  String? _currentChapterId(BookEntry b) {
+    final saved = EbookStore.instance.lastChapterId(b.id);
+    if (saved != null && b.chapters.any((c) => c.id == saved)) return saved;
+    if (_activeId != null && b.chapters.any((c) => c.id == _activeId)) return _activeId;
+    return null;
+  }
+
+  /// Which expanded book the TOC scroll should follow.
+  BookEntry? _tocFocusBook(List<BookEntry> books) {
+    final open = books.where((b) => _bookOpen(b.id)).toList();
+    if (open.isEmpty) return null;
+    return open.where((b) => b.id == _bookFilter).firstOrNull ??
+        open.where((b) => b.chapters.any((c) => c.id == _activeId)).firstOrNull ??
+        open.first;
   }
 
   Note? _lookup(String id) => _store.byId(id) ?? EbookStore.instance.chapterById(id);
@@ -147,6 +186,7 @@ class _HomeShellState extends State<HomeShell> {
   }
 
   void _openNote(String id, {bool speak = false}) {
+    if (EbookStore.instance.isChapter(id)) EbookStore.instance.markOpened(id);
     final wide = MediaQuery.sizeOf(context).width >= 720;
     if (wide) {
       setState(() {
@@ -490,7 +530,7 @@ class _HomeShellState extends State<HomeShell> {
           _folderFilter = null;
           _starredOnly = false;
           _tagFilter = null;
-          _expanded.add('book:${notes.first.bookId}');
+          _setBookExpanded(notes.first.bookId!, true);
           final resume = EbookStore.instance.resumeChapter(notes.first.bookId!) ?? notes.first;
           _activeId = resume.id;
         }
@@ -623,9 +663,15 @@ class _HomeShellState extends State<HomeShell> {
     final books = EbookStore.instance.books;
     final plainCount = _store.notes.length;
     final visibleTree = tree.where((n) => !(n is FolderNode && (n.path == ebookRoot || n.path.startsWith('$ebookRoot/')))).toList();
+    final focus = _tocFocusBook(books);
+    final focusCur = focus == null ? null : _currentChapterId(focus);
+    final focusIndex = focus == null || focusCur == null ? null : focus.chapters.indexWhere((c) => c.id == focusCur);
     return Material(
       color: JingjianColors.surface,
-      child: CustomScrollView(
+      child: TocRevealScroll(
+        anchorKey: focus == null ? null : _tocAnchorKey,
+        index: focusIndex == null || focusIndex < 0 ? null : focusIndex,
+        token: '${focus?.id}|$focusCur|${focus == null ? false : _bookOpen(focus.id)}',
         slivers: [
           SliverToBoxAdapter(child: _groupLabel('笔记')),
           SliverList(
@@ -674,9 +720,8 @@ class _HomeShellState extends State<HomeShell> {
               ),
             ),
           for (final b in books) ...[
-            SliverToBoxAdapter(child: _bookTile(b)),
-            if (_bookFilter == b.id && _expanded.contains('book:${b.id}'))
-              _chapterSliver(b),
+            SliverToBoxAdapter(child: _bookTile(b, anchor: focus?.id == b.id)),
+            if (_bookOpen(b.id)) _chapterSliver(b),
           ],
           if (tags.isNotEmpty)
             SliverToBoxAdapter(
@@ -704,55 +749,51 @@ class _HomeShellState extends State<HomeShell> {
     );
   }
 
-  Widget _bookTile(BookEntry b) {
-    final open = _bookFilter == b.id && _expanded.contains('book:${b.id}');
-    return ListTile(
-      dense: true,
-      leading: Icon(open ? Icons.menu_book : Icons.menu_book_outlined, size: 20, color: open ? JingjianColors.accent : null),
-      title: Text(b.title, maxLines: 2, overflow: TextOverflow.ellipsis),
-      subtitle: b.author == null
-          ? null
-          : Text(b.author!, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 11)),
-      trailing: Row(mainAxisSize: MainAxisSize.min, children: [
-        Text('${b.chapters.length} 章', style: TextStyle(color: JingjianColors.muted, fontSize: 12)),
-        Icon(open ? Icons.expand_less : Icons.expand_more, size: 18, color: JingjianColors.muted),
-      ]),
-      selected: _bookFilter == b.id,
-      onTap: () {
-        final already = _bookFilter == b.id && _expanded.contains('book:${b.id}');
-        final resume = EbookStore.instance.resumeChapter(b.id);
-        setState(() {
-          _bookFilter = b.id;
-          _folderFilter = null;
-          _starredOnly = false;
-          _tagFilter = null;
-          if (already) {
-            _expanded.remove('book:${b.id}');
-          } else {
-            _expanded.add('book:${b.id}');
-          }
-          if (resume != null) _activeId = resume.id;
-        });
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          final ctx = _tocCurrentKey.currentContext;
-          if (ctx != null) {
-            Scrollable.ensureVisible(ctx, alignment: 0.25, duration: const Duration(milliseconds: 200));
-          }
-        });
-      },
+  Widget _bookTile(BookEntry b, {bool anchor = false}) {
+    final open = _bookOpen(b.id);
+    return KeyedSubtree(
+      key: anchor ? _tocAnchorKey : null,
+      child: ListTile(
+        dense: true,
+        leading: Icon(open ? Icons.menu_book : Icons.menu_book_outlined, size: 20, color: open ? JingjianColors.accent : null),
+        title: Text(b.title, maxLines: 2, overflow: TextOverflow.ellipsis),
+        subtitle: b.author == null
+            ? null
+            : Text(b.author!, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 11)),
+        trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+          Text('${b.chapters.length} 章', style: TextStyle(color: JingjianColors.muted, fontSize: 12)),
+          Icon(open ? Icons.expand_less : Icons.expand_more, size: 18, color: JingjianColors.muted),
+        ]),
+        selected: _bookFilter == b.id,
+        onTap: () {
+          final selected = _bookFilter == b.id;
+          final resume = EbookStore.instance.resumeChapter(b.id);
+          setState(() {
+            _bookFilter = b.id;
+            _folderFilter = null;
+            _starredOnly = false;
+            _tagFilter = null;
+            // Tapping the selected book folds it; any other tap opens it.
+            _setBookExpanded(b.id, selected ? !open : true);
+            if (resume != null) _activeId = resume.id;
+          });
+          // Keep the drawer open so the TOC can be used; chapter taps close it.
+        },
+      ),
     );
   }
 
   Widget _chapterSliver(BookEntry b) {
     final chapters = b.chapters;
+    final cur = _currentChapterId(b);
     return SliverFixedExtentList(
       itemExtent: 36,
       delegate: SliverChildBuilderDelegate(
         (context, i) {
           final c = chapters[i];
-          final on = c.id == _activeId;
+          final on = c.id == cur;
           return ListTile(
-            key: on ? _tocCurrentKey : null,
+            key: ValueKey('toc-${c.id}'),
             dense: true,
             visualDensity: const VisualDensity(horizontal: -2, vertical: -4),
             contentPadding: const EdgeInsets.only(left: 36, right: 12),
@@ -769,8 +810,11 @@ class _HomeShellState extends State<HomeShell> {
             selected: on,
             selectedTileColor: JingjianColors.accent.withValues(alpha: 0.1),
             onTap: () {
-              setState(() => _activeId = c.id);
-              EbookStore.instance.markOpened(c.id);
+              setState(() {
+                _bookFilter = b.id;
+                _activeId = c.id;
+              });
+              EbookStore.instance.markOpened(c.id, offset: 0);
               _openNote(c.id);
               _closeDrawerIfAny();
             },
@@ -1162,7 +1206,7 @@ class _HomeShellState extends State<HomeShell> {
                 ? null
                 : Drawer(
                     width: (width * 0.86).clamp(260.0, 340.0),
-                    child: SafeArea(child: _folderPane()),
+                    child: SafeArea(child: Builder(builder: (_) => _folderPane())), // built on open so the TOC reads the latest chapter
                   ),
             onDrawerChanged: (opened) {
               // Selecting an item should close the drawer; folder pane setState already rebuilds.

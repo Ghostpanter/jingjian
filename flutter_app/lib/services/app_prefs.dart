@@ -16,6 +16,7 @@ class AppPrefs {
   static const _publishedKey = 'jingjian.blog.published.v1';
   static const _extraFoldersKey = 'jingjian.folders.extra.v1';
   static const _ebookProgressKey = 'jingjian.ebook.progress.v1';
+  static const _ebookExpandedKey = 'jingjian.ebook.toc.expanded.v1';
 
   Future<void> init() async {
     _prefs ??= await SharedPreferences.getInstance();
@@ -129,6 +130,20 @@ class AppPrefs {
     };
     map[bookId] = {'chapterId': chapterId, 'offset': offset < 0 ? 0 : offset};
     await _prefs?.setString(_ebookProgressKey, jsonEncode(map));
+  }
+
+  Set<String> readExpandedBooks() {
+    final raw = _prefs?.getString(_ebookExpandedKey);
+    if (raw == null) return {};
+    try {
+      return (jsonDecode(raw) as List).map((e) => e.toString()).toSet();
+    } catch (_) {
+      return {};
+    }
+  }
+
+  Future<void> writeExpandedBooks(Set<String> ids) async {
+    await _prefs?.setString(_ebookExpandedKey, jsonEncode(ids.toList()));
   }
 
   Future<void> clearEbookProgress(String bookId) async {
