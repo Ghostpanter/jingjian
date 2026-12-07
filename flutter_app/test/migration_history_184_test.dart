@@ -8,6 +8,7 @@ import 'package:jingjian/services/backlinks.dart';
 import 'package:jingjian/services/image_store.dart';
 import 'package:jingjian/services/legacy_migration.dart';
 import 'package:jingjian/services/note_history.dart';
+import 'package:jingjian/services/ebook_store.dart';
 import 'package:jingjian/services/note_store.dart';
 import 'package:jingjian/services/note_text.dart';
 import 'package:jingjian/services/search_index.dart';
@@ -60,24 +61,30 @@ void main() {
     expect(st.allNotes.firstWhere((x) => x.id == 'c3').content, big); // overflow body restored
     expect(st.allNotes.firstWhere((x) => x.id == 't9').trashedAt, 1700000900000);
     expect(st.allNotes.firstWhere((x) => x.id == 'd4').format, NoteFormat.txt);
-    expect(st.allNotes.firstWhere((x) => x.id == 'b2').readRatio, 0.5);
+    // b2 is a legacy ebook chapter: stays on disk, leaves the article list.
+    expect(st.rawAll.firstWhere((x) => x.id == 'b2').readRatio, 0.5);
+    expect(st.allNotes.any((x) => x.id == 'b2'), isFalse);
     expect(prefs.getString('jingjian.sync.v1'), '{"url":"https://x"}');
 
-    // New features on migrated data.
+    await EbookStore.instance.attach(st);
+    expect(EbookStore.instance.chapterById('b2')?.readRatio, 0.5);
+
+    // New features on migrated articles.
     final live = st.notes;
     expect(SearchIndex.instance.search(live, '服务端协作').map((x) => x.id), ['a1']);
     expect(tagIndex(live).keys, containsAll(['工作', '长文']));
-    final b2 = live.firstWhere((x) => x.id == 'b2');
-    expect(linksFor(b2, live).backlinks.map((r) => r.note.id), ['a1']);
-    await st.update(b2.copyWith(content: '# 读书\n- [x] 第一章'));
-    expect(NoteHistory.instance.versions(NoteStore.keyFor('b2')).single.content, '# 读书\n- [ ] 第一章');
+    expect(live.any((x) => x.id == 'b2'), isFalse);
+    final a1 = live.firstWhere((x) => x.id == 'a1');
+    await st.update(a1.copyWith(content: '# 服务端协作\n已改'));
+    expect(NoteHistory.instance.versions(NoteStore.keyFor('a1')).single.content, contains('[[读书]]'));
 
     // Running again (e.g. next start before doneKey stuck) is idempotent.
     expect(await LegacyMigration.importLegacy({'ls': {'jingjian.notes.v1': notesPayload}, 'overflow': {'c3': big}}, prefs: prefs), 0);
 
     // Survives a restart.
     await NoteStore.instance.init(root: root.path);
-    expect(NoteStore.instance.allNotes.length, 5);
+    expect(NoteStore.instance.allNotes.length, 4);
+    expect(NoteStore.instance.rawAll.any((x) => x.id == 'b2'), isTrue);
   });
 
   test('history: orphan cleanup, total budget, sync-delete clears history', () async {

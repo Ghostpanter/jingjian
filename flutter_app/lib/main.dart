@@ -7,6 +7,7 @@ import 'screens/home_shell.dart';
 import 'services/app_prefs.dart';
 import 'services/image_store.dart';
 import 'services/note_history.dart';
+import 'services/ebook_store.dart';
 import 'services/note_store.dart';
 import 'services/web_fonts.dart';
 import 'theme/app_theme.dart';
@@ -27,6 +28,9 @@ Future<void> main() async {
   final migrated = await LegacyMigration.runIfNeeded();
   try {
     await migrateLegacyBookFolders(NoteStore.instance); // old 电子书/<书名> folders → shelf
+  } catch (_) {}
+  try {
+    await EbookStore.instance.attach(NoteStore.instance);
   } catch (_) {}
   // New installs start in dark mode with OLED pure black.
   await ThemeController.instance.init(newInstall: NoteStore.instance.firstRun && migrated == 0);

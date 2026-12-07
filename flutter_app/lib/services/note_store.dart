@@ -7,6 +7,7 @@ import 'app_prefs.dart';
 import 'folder_tree.dart';
 import 'note_history.dart';
 import 'storage/blob_store.dart';
+import 'title_clean.dart';
 
 class NoteStore {
   NoteStore._();
@@ -22,15 +23,31 @@ class NoteStore {
 
   List<String> get extraFolders => List.unmodifiable(_extraFolders);
 
-  List<Note> get allNotes => List.unmodifiable(_notes);
+  BlobStore? get blobs => _blobs;
+
+  bool _isArticle(Note n) => !isEbookBookId(n.bookId);
+
+  /// Every loaded record including ebook chapters. Used only for migration
+  /// and handoff into [EbookStore]. Prefer [allNotes] elsewhere.
+  List<Note> get rawAll => List.unmodifiable(_notes);
+
+  /// Articles only (ebooks live in [EbookStore] after attach).
+  List<Note> get allNotes => List.unmodifiable(_notes.where(_isArticle));
 
   List<Note> get notes =>
-      List.unmodifiable(_notes.where((n) => !n.isTrashed).toList()
+      List.unmodifiable(_notes.where((n) => _isArticle(n) && !n.isTrashed).toList()
         ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt)));
 
   List<Note> get trash =>
-      List.unmodifiable(_notes.where((n) => n.isTrashed).toList()
+      List.unmodifiable(_notes.where((n) => _isArticle(n) && n.isTrashed).toList()
         ..sort((a, b) => (b.trashedAt ?? 0).compareTo(a.trashedAt ?? 0)));
+
+  /// Move ebook chapters out of the article list. Files stay on disk.
+  List<Note> detachEbooks() {
+    final moved = _notes.where((n) => !_isArticle(n)).toList();
+    _notes.removeWhere((n) => !_isArticle(n));
+    return moved;
+  }
 
   Future<void> init({String? root}) async {
     _blobs = await BlobStore.open('notes', root: root);
@@ -116,15 +133,19 @@ class NoteStore {
   }
 
   Future<void> replaceAll(List<Note> notes) async {
+    // Articles only: ebook chapter files are never part of this keep-set.
+    notes = notes.where(_isArticle).toList();
     final keep = notes.map((n) => n.id).toSet();
-    for (final existing in List<Note>.from(_notes)) {
+    final articles = _notes.where(_isArticle).toList();
+    final ebooks = _notes.where((n) => !_isArticle(n)).toList();
+    for (final existing in articles) {
       if (!keep.contains(existing.id)) {
         await _blobs!.delete(_key(existing.id));
         await NoteHistory.instance.clear(_key(existing.id));
       }
     }
-    final before = {for (final n in _notes) n.id: jsonEncode(n.toJson())};
-    final oldText = {for (final n in _notes) n.id: n.content};
+    final before = {for (final n in articles) n.id: jsonEncode(n.toJson())};
+    final oldText = {for (final n in articles) n.id: n.content};
     for (final n in notes) {
       final prev = oldText[n.id];
       if (prev != null && prev != n.content) {
@@ -133,10 +154,11 @@ class NoteStore {
     }
     _notes
       ..clear()
+      ..addAll(ebooks)
       ..addAll(notes);
     // Only write notes that actually changed: a no-op sync used to rewrite
     // every file (≈4.6 s for 5000 notes).
-    for (final note in _notes) {
+    for (final note in notes) {
       final json = jsonEncode(note.toJson());
       if (before[note.id] == json) continue;
       await _blobs!.write(_key(note.id), utf8.encode(json));

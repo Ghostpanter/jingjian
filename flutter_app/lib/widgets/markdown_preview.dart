@@ -56,10 +56,11 @@ class _InlineMathBuilder extends MarkdownElementBuilder {
 }
 
 class MarkdownPreview extends StatelessWidget {
-  const MarkdownPreview({super.key, required this.content, this.onWikiTap, this.plain = false});
+  const MarkdownPreview({super.key, required this.content, this.onWikiTap, this.plain = false, this.reader = false});
   final String content;
   final void Function(String target)? onWikiTap;
   final bool plain;
+  final bool reader;
 
   Widget _image(MarkdownImageConfig c) {
     final uri = c.uri;
@@ -105,20 +106,20 @@ class MarkdownPreview extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = ThemeController.instance;
-    final base = theme.fontSize;
+    final base = theme.fontSize * (reader ? 1.08 : 1);
     if (plain) {
       return Container(
         color: JingjianColors.paper,
         child: SingleChildScrollView(
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
+          padding: EdgeInsets.fromLTRB(reader ? 22 : 16, reader ? 20 : 12, reader ? 22 : 16, 48),
           child: SelectableText(content,
-              style: TextStyle(fontSize: base, height: 1.7, color: JingjianColors.ink, fontFamily: theme.fontFamily)),
+              style: TextStyle(fontSize: base, height: reader ? 1.95 : 1.7, color: JingjianColors.ink, fontFamily: theme.fontFamily)),
         ),
       );
     }
     final blocks = splitPreviewBlocks(content, splitInlineMath: false);
     final sheet = MarkdownStyleSheet.fromTheme(Theme.of(context)).copyWith(
-      p: TextStyle(fontSize: base, height: 1.7, color: JingjianColors.ink, fontFamily: theme.fontFamily),
+      p: TextStyle(fontSize: base, height: reader ? 1.95 : 1.7, color: JingjianColors.ink, fontFamily: theme.fontFamily),
       listBullet: TextStyle(fontSize: base, color: JingjianColors.ink),
       tableBody: TextStyle(fontSize: base * .92, color: JingjianColors.ink),
       tableHead: TextStyle(fontSize: base * .92, fontWeight: FontWeight.w600, color: JingjianColors.ink),
@@ -150,7 +151,7 @@ class MarkdownPreview extends StatelessWidget {
     return Container(
       color: JingjianColors.paper,
       child: ListView.builder(
-        padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
+        padding: EdgeInsets.fromLTRB(reader ? 22 : 16, reader ? 20 : 12, reader ? 22 : 16, 48),
         itemCount: blocks.length,
         itemBuilder: (context, index) {
           final b = blocks[index];

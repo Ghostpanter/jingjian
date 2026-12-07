@@ -75,7 +75,7 @@ bool isPureBookFolder(String path, List<Note> notes) {
 /// order as chapter order. Only metadata changes; text is untouched.
 Future<int> migrateLegacyBookFolders(NoteStore store) async {
   final groups = <String, List<Note>>{};
-  for (final n in store.allNotes) {
+  for (final n in store.rawAll) {
     if (n.bookId != null) continue;
     final t = _folderTitle(n.folder);
     if (t.isEmpty) continue;

@@ -139,12 +139,10 @@ class IncomingOpen {
 
   bool _isEbook(String name, String mime) {
     final lower = name.toLowerCase();
-    if (EbookService.supportedExtensions.any((e) => lower.endsWith('.$e'))) {
-      // Plain .txt may be a chaptered ebook OR a note — prefer note import for short files;
-      // EbookService.parseTxt handles chaptered TXT when user picks 导入电子书.
-      if (lower.endsWith('.txt')) return false;
-      return true;
-    }
+    // Open/share: only true ebooks go to the shelf. md/txt (and shared text)
+    // always become notes — even though the import-ebook picker can still take TXT.
+    const shelf = ['epub', 'mobi', 'azw', 'azw3', 'prc', 'fb2'];
+    if (shelf.any((e) => lower.endsWith('.$e'))) return true;
     final m = mime.toLowerCase();
     return m.contains('epub') || m.contains('mobipocket') || m.contains('amazon.mobi') || m.contains('fictionbook');
   }

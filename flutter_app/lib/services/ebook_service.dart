@@ -9,7 +9,8 @@ import '../models/note.dart';
 import 'ebook_mobi.dart';
 import 'html_markdown.dart';
 import 'image_store.dart';
-import 'note_store.dart';
+import 'ebook_store.dart';
+import 'title_clean.dart';
 
 class EbookChapter {
   EbookChapter({required this.title, required this.content});
@@ -298,15 +299,26 @@ class EbookService {
     final created = <Note>[];
     for (var i = 0; i < book.chapters.length; i++) {
       final chap = book.chapters[i];
-      final base = await NoteStore.instance.create(content: rewrite(chap.content), folder: folder);
-      final note = base.copyWith(
+      var content = rewrite(chap.content);
+      final title = cleanDisplayTitle(chap.title);
+      final first = RegExp(r'^#\s+.+$', multiLine: true).firstMatch(content);
+      if (first != null && first.start < 80) {
+        content = content.replaceFirst(first[0]!, '# $title');
+      }
+      final now = DateTime.now().millisecondsSinceEpoch;
+      final note = Note(
+        id: _uuid.v4(),
+        content: content,
+        createdAt: now,
+        updatedAt: now,
+        folder: folder,
         bookId: bookId,
         bookTitle: book.title,
         bookAuthor: book.author,
         bookCover: cover,
         chapterIndex: i,
       );
-      await NoteStore.instance.update(note);
+      await EbookStore.instance.insertChapter(note);
       created.add(note);
     }
     return created;
