@@ -92,6 +92,7 @@ class NoteStore {
   static String keyFor(String id) => RegExp(r'^[A-Za-z0-9_-]{1,100}$').hasMatch(id)
       ? '$id.json'
       : 'x-${base64Url.encode(utf8.encode(id)).replaceAll('=', '')}.json';
+  static String bodyKeyFor(String id) => keyFor(id).replaceFirst(RegExp(r'\\.json\$'), '.body');
   String _key(String id) => keyFor(id);
 
   Future<void> _persist(Note note) => _blobs!.write(_key(note.id), utf8.encode(jsonEncode(note.toJson())));
@@ -125,7 +126,8 @@ class NoteStore {
     final i = _notes.indexWhere((n) => n.id == note.id);
     if (i < 0) return;
     final old = _notes[i].content;
-    if (old != note.content) {
+    // External bodies are not versioned (can be tens of MB).
+    if (!note.externalBody && old != note.content) {
       await NoteHistory.instance.record(_key(note.id), old, note.content, reason: historyReason);
     }
     _notes[i] = note;
@@ -187,6 +189,7 @@ class NoteStore {
     _notes.removeWhere((n) => n.id == id);
     await NoteHistory.instance.clear(_key(id));
     await _blobs!.delete(_key(id));
+    await _blobs!.delete(bodyKeyFor(id));
     final tombs = AppPrefs.instance.readTombstones();
     tombs[id] = DateTime.now().millisecondsSinceEpoch;
     await AppPrefs.instance.writeTombstones(tombs);
@@ -214,6 +217,7 @@ class NoteStore {
       starred: note.starred,
       starredAt: note.starredAt,
       openedAt: note.openedAt,
+      externalBody: note.externalBody,
     );
     await update(updated);
   }

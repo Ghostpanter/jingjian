@@ -26,6 +26,14 @@ class BlobStore {
 
   bool has(String key) => File(p.join(_dir.path, key)).existsSync();
 
+  /// Absolute path for streaming / random access. Null if the key is absent
+  /// and [create] is false.
+  String? pathFor(String key, {bool create = false}) {
+    final f = File(p.join(_dir.path, key));
+    if (create) f.parent.createSync(recursive: true);
+    return f.path;
+  }
+
   Uint8List? readSync(String key) {
     final f = File(p.join(_dir.path, key));
     try {
