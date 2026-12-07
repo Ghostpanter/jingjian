@@ -24,6 +24,7 @@ import '../services/tts_service.dart';
 import '../services/wiki_links.dart';
 import '../theme/app_theme.dart';
 import '../widgets/markdown_preview.dart';
+import '../widgets/tts_follow_preview.dart';
 import 'image_library_screen.dart';
 import '../widgets/collab_dialog.dart';
 import 'blog_platforms_screen.dart';
@@ -71,6 +72,14 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
   StreamSubscription<String>? _ttsErrSub;
   _Pane _pane = _Pane.split;
   bool _ttsOn = false;
+  bool _handingOffTts = false;
+  bool _appForeground = true;
+  bool _followUi = true; // auto-scroll + highlight; paused when screen off / not on this page
+  int _ttsSentenceIndex = -1;
+  List<String> _ttsSentences = const [];
+  StreamSubscription? _ttsUtterSub;
+  final _ttsScroll = ScrollController();
+
   bool _findOpen = false;
   bool _replaceOpen = false;
   bool _findCase = false;
@@ -130,6 +139,7 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
     _previewText = _controller.text;
     _focus = FocusNode();
     _ttsSub = TtsService.instance.onComplete.listen((_) => _onSpeakDone());
+    _ttsUtterSub = TtsService.instance.onUtterance.listen(_onTtsUtterance);
     _ttsErrSub = TtsService.instance.onError.listen((e) {
       if (_ttsOn && mounted) {
         setState(() => _ttsOn = false);
@@ -197,6 +207,26 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
   void didChangeAppLifecycleState(AppLifecycleState state) {
     // Save pending keystrokes before Android may kill a backgrounded app.
     if (state != AppLifecycleState.resumed) _flush();
+    // TTS itself keeps running in the background (foreground service).
+    // Only the follow UI (scroll + highlight) pauses until we are visible
+    // again on this reading page.
+    if (state == AppLifecycleState.resumed) {
+      _appForeground = true;
+      if (_ttsOn) {
+        _followUi = true;
+        final u = TtsService.instance.currentUtterance;
+        if (u != null) _ttsSentenceIndex = u.index;
+        if (mounted) {
+          setState(() {});
+          WidgetsBinding.instance.addPostFrameCallback((_) => _scrollTtsToCurrent());
+        }
+      }
+    } else if (state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden) {
+      _appForeground = false;
+      _followUi = false;
+    }
   }
 
   @override
@@ -211,15 +241,21 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
     }
     _flush();
     _ttsSub?.cancel();
+    _ttsUtterSub?.cancel();
     _ttsErrSub?.cancel();
     _controller.dispose();
     _twTimer?.cancel();
     _editorScroll.dispose();
+    _ttsScroll.dispose();
     _focus.dispose();
     _findCtl.dispose();
     _replaceCtl.dispose();
     _findFocus.dispose();
-    if (_ttsOn) TtsService.instance.stop();
+    // Leaving the reading page (back to list / switch note) stops TTS.
+    // Screen-off / app background does not dispose this State, so TTS continues.
+    if (_ttsOn && !_handingOffTts) {
+      TtsService.instance.stop();
+    }
     super.dispose();
   }
 
@@ -360,9 +396,21 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
 
   void _onSpeakDone() {
     if (!mounted || !_ttsOn) return;
-    setState(() => _ttsOn = false);
     final next = _sibling(1);
-    if (TtsService.instance.autoNext && next != null) _open(next.id, speak: true);
+    if (TtsService.instance.autoNext && next != null) {
+      _handingOffTts = true;
+      setState(() {
+        _ttsOn = false;
+        _ttsSentenceIndex = -1;
+      });
+      _open(next.id, speak: true);
+      return;
+    }
+    setState(() {
+      _ttsOn = false;
+      _ttsSentenceIndex = -1;
+      _ttsSentences = const [];
+    });
   }
 
   Future<void> _splitChapter() async {
@@ -712,6 +760,8 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
       };
       if (_ttsOn && _pane != _Pane.preview) {
         _ttsOn = false;
+        _ttsSentenceIndex = -1;
+        _ttsSentences = const [];
         TtsService.instance.stop();
       }
     });
@@ -736,18 +786,60 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
     }
   }
 
+
+  void _onTtsUtterance(TtsUtterance u) {
+    _ttsSentenceIndex = u.index;
+    if (!_followUi || !_appForeground || !mounted) return;
+    setState(() {});
+    WidgetsBinding.instance.addPostFrameCallback((_) => _scrollTtsToCurrent());
+  }
+
+  void _scrollTtsToCurrent() {
+    // Visibility is handled by TtsFollowPreview's GlobalKey + ensureVisible.
+  }
+
+  String get _ttsTitle {
+    final n = _note;
+    if (n == null) return '静笺';
+    if (n.isEbook) {
+      final book = (n.bookTitle ?? '').trim();
+      return book.isNotEmpty ? book : n.title;
+    }
+    return n.title;
+  }
+
   Future<void> _toggleTts() async {
     if (_ttsOn) {
-      setState(() => _ttsOn = false);
+      setState(() {
+        _ttsOn = false;
+        _ttsSentenceIndex = -1;
+        _ttsSentences = const [];
+      });
       await TtsService.instance.stop();
       return;
     }
     if (_pane != _Pane.preview) setState(() => _pane = _Pane.preview);
-    setState(() => _ttsOn = true);
-    final err = await TtsService.instance.start(_controller.text);
+    setState(() {
+      _ttsOn = true;
+      _followUi = true;
+      _appForeground = true;
+      _ttsSentenceIndex = 0;
+      _handingOffTts = false;
+    });
+    final err = await TtsService.instance.start(_controller.text, title: _ttsTitle);
     if (!mounted) return;
+    if (err == null) {
+      setState(() {
+        _ttsSentences = List<String>.from(TtsService.instance.sessionSentences);
+        _ttsSentenceIndex = _ttsSentences.isEmpty ? -1 : 0;
+      });
+    }
     if (err != null) {
-      setState(() => _ttsOn = false);
+      setState(() {
+        _ttsOn = false;
+        _ttsSentenceIndex = -1;
+        _ttsSentences = const [];
+      });
       _ttsProblem(err);
     } else if (TtsService.instance.lastError != null) {
       _ttsProblem(TtsService.instance.lastError!);
@@ -1642,15 +1734,24 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
     }
     final preview = _previewWidget!;
 
+    final follow = _ttsOn && _ttsSentences.isNotEmpty
+        ? TtsFollowPreview(
+            sentences: _ttsSentences,
+            currentIndex: _followUi ? _ttsSentenceIndex : -1,
+            controller: _ttsScroll,
+            reader: _isEbook,
+          )
+        : null;
+
     Widget body;
     if (_isEbook) {
-      body = preview;
+      body = follow ?? preview;
     } else {
       switch (_pane) {
         case _Pane.edit:
           body = editorWithPaste;
         case _Pane.preview:
-          body = preview;
+          body = follow ?? preview;
         case _Pane.split:
           body = LayoutBuilder(
             builder: (context, constraints) {

@@ -78,6 +78,17 @@ class MainActivity : FlutterActivity() {
         exitProcess(0)
     }
 
+
+    private fun maybeRequestNotifPermission() {
+        if (android.os.Build.VERSION.SDK_INT < 33) return
+        if (checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED) return
+        try {
+            requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 1862)
+        } catch (_: Throwable) {
+        }
+    }
+
     private fun captureIncoming(intent: Intent?, consume: Boolean) {
         val payload = IncomingOpen.describe(intent) ?: return
         val map = payload.toMap()
@@ -122,6 +133,50 @@ class MainActivity : FlutterActivity() {
                     result.success(ok)
                 }
                 else -> result.notImplemented()
+            }
+        }
+
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "jingjian/tts").setMethodCallHandler { call, result ->
+            when (call.method) {
+                "startKeepAlive" -> {
+                    val title = call.argument<String>("title") ?: ""
+                    try {
+                        maybeRequestNotifPermission()
+                        TtsKeepAliveService.start(this, title)
+                        result.success(true)
+                    } catch (e: Exception) {
+                        result.error("tts", e.message, null)
+                    }
+                }
+                "updateKeepAlive" -> {
+                    val title = call.argument<String>("title") ?: ""
+                    try {
+                        TtsKeepAliveService.update(this, title)
+                        result.success(true)
+                    } catch (e: Exception) {
+                        result.error("tts", e.message, null)
+                    }
+                }
+                "stopKeepAlive" -> {
+                    try {
+                        TtsKeepAliveService.stop(this)
+                        result.success(true)
+                    } catch (e: Exception) {
+                        result.error("tts", e.message, null)
+                    }
+                }
+                else -> result.notImplemented()
+            }
+        }
+
+        TtsBridge.onStopFromNotification = {
+            runOnUiThread {
+                try {
+                    MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "jingjian/tts")
+                        .invokeMethod("stopFromNotification", null)
+                } catch (_: Throwable) {
+                }
             }
         }
 

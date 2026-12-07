@@ -27,4 +27,11 @@ void main() {
   test('markdown is stripped before speaking', () {
     expect(TtsService.speakable('# 标题\n```js\nx\n```\n[链接](http://a) **粗**'), '标题\n \n链接 粗');
   });
+  test('sentences split on Chinese punctuation and stay short', () {
+    final long = '很长的没有标点${'字' * 200}';
+    final parts = TtsService.sentences('第一句。第二句！第三句？$long');
+    expect(parts.take(3).toList(), ['第一句。', '第二句！', '第三句？']);
+    expect(parts.every((p) => p.length <= 180), isTrue);
+    expect(parts.join().startsWith('第一句。第二句！第三句？'), isTrue);
+  });
 }
