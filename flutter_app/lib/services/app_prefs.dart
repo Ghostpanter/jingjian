@@ -95,28 +95,53 @@ class AppPrefs {
     await _prefs?.setString(_extraFoldersKey, jsonEncode(folders));
   }
 
-  Map<String, String> _readEbookProgress() {
+  /// bookId → {chapterId, offset}. Old installs may store a bare chapterId string.
+  Map<String, EbookReadingPos> _readEbookProgressMap() {
     final raw = _prefs?.getString(_ebookProgressKey);
     if (raw == null) return {};
     try {
       final map = jsonDecode(raw) as Map<String, dynamic>;
-      return map.map((k, v) => MapEntry(k, v.toString()));
+      final out = <String, EbookReadingPos>{};
+      map.forEach((k, v) {
+        if (v is String) {
+          out[k] = EbookReadingPos(chapterId: v, offset: 0);
+        } else if (v is Map) {
+          final id = v['chapterId']?.toString() ?? '';
+          if (id.isEmpty) return;
+          final off = (v['offset'] as num?)?.toDouble() ?? 0;
+          out[k] = EbookReadingPos(chapterId: id, offset: off);
+        }
+      });
+      return out;
     } catch (_) {
       return {};
     }
   }
 
-  String? readEbookProgress(String bookId) => _readEbookProgress()[bookId];
+  String? readEbookProgress(String bookId) => _readEbookProgressMap()[bookId]?.chapterId;
 
-  Future<void> writeEbookProgress(String bookId, String chapterId) async {
-    final map = _readEbookProgress();
-    map[bookId] = chapterId;
+  EbookReadingPos? readEbookReadingPos(String bookId) => _readEbookProgressMap()[bookId];
+
+  Future<void> writeEbookProgress(String bookId, String chapterId, {double offset = 0}) async {
+    final map = {
+      for (final e in _readEbookProgressMap().entries)
+        e.key: {'chapterId': e.value.chapterId, 'offset': e.value.offset},
+    };
+    map[bookId] = {'chapterId': chapterId, 'offset': offset < 0 ? 0 : offset};
     await _prefs?.setString(_ebookProgressKey, jsonEncode(map));
   }
 
   Future<void> clearEbookProgress(String bookId) async {
-    final map = _readEbookProgress();
-    map.remove(bookId);
+    final map = {
+      for (final e in _readEbookProgressMap().entries)
+        if (e.key != bookId) e.key: {'chapterId': e.value.chapterId, 'offset': e.value.offset},
+    };
     await _prefs?.setString(_ebookProgressKey, jsonEncode(map));
   }
+}
+
+class EbookReadingPos {
+  const EbookReadingPos({required this.chapterId, required this.offset});
+  final String chapterId;
+  final double offset;
 }

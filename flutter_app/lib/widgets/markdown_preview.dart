@@ -56,11 +56,12 @@ class _InlineMathBuilder extends MarkdownElementBuilder {
 }
 
 class MarkdownPreview extends StatelessWidget {
-  const MarkdownPreview({super.key, required this.content, this.onWikiTap, this.plain = false, this.reader = false});
+  const MarkdownPreview({super.key, required this.content, this.onWikiTap, this.plain = false, this.reader = false, this.controller});
   final String content;
   final void Function(String target)? onWikiTap;
   final bool plain;
   final bool reader;
+  final ScrollController? controller;
 
   Widget _image(MarkdownImageConfig c) {
     final uri = c.uri;
@@ -111,6 +112,7 @@ class MarkdownPreview extends StatelessWidget {
       return Container(
         color: JingjianColors.paper,
         child: SingleChildScrollView(
+          controller: controller,
           padding: EdgeInsets.fromLTRB(reader ? 22 : 16, reader ? 20 : 12, reader ? 22 : 16, 48),
           child: SelectableText(content,
               style: TextStyle(fontSize: base, height: reader ? 1.95 : 1.7, color: JingjianColors.ink, fontFamily: theme.fontFamily)),
@@ -151,6 +153,7 @@ class MarkdownPreview extends StatelessWidget {
     return Container(
       color: JingjianColors.paper,
       child: ListView.builder(
+        controller: controller,
         padding: EdgeInsets.fromLTRB(reader ? 22 : 16, reader ? 20 : 12, reader ? 22 : 16, 48),
         itemCount: blocks.length,
         itemBuilder: (context, index) {

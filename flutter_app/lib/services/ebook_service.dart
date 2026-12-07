@@ -107,20 +107,21 @@ class EbookService {
     final out = <EbookChapter>[];
     var index = 1;
     for (final part in parts) {
-      final md = htmlToMarkdown(part);
-      if (md.replaceAll(RegExp(r'[#\s]'), '').isEmpty) continue;
-      final h = RegExp(r'^#{1,6}\s+(.+)$', multiLine: true).firstMatch(md);
-      final t = h?.group(1)?.trim() ?? '$fallbackTitle · $index';
-      out.add(EbookChapter(title: t, content: h != null && md.startsWith('#') ? md : '# $t\n\n$md'));
+      final cleaned = cleanEbookBody(htmlToMarkdown(part));
+      if (cleaned.replaceAll(RegExp(r'[#\s]'), '').isEmpty) continue;
+      final h = RegExp(r'^#{1,6}\s+(.+)$', multiLine: true).firstMatch(cleaned);
+      final t = cleanDisplayTitle(h?.group(1)?.trim() ?? '$fallbackTitle · $index');
+      out.add(EbookChapter(title: t, content: cleaned.startsWith('#') ? cleaned : '# $t\n\n$cleaned'));
       index++;
     }
     if (out.isEmpty) {
-      out.add(EbookChapter(title: fallbackTitle, content: '# $fallbackTitle\n\n${htmlToMarkdown(body)}'));
+      final cleaned = cleanEbookBody(htmlToMarkdown(body));
+      out.add(EbookChapter(title: cleanDisplayTitle(fallbackTitle), content: '# ${cleanDisplayTitle(fallbackTitle)}\n\n$cleaned'));
     }
     return out;
   }
 
-  String _stripName(String filename) => filename.replaceAll(RegExp(r'\.[^.]+$'), '');
+  String _stripName(String filename) => cleanBookTitle(filename.replaceAll(RegExp(r'\.[^.]+$'), ''), filenameHint: filename);
 
   ParsedEbook parseTxt(Uint8List bytes, String filename) {
     final title = _stripName(filename);
@@ -134,7 +135,7 @@ class EbookService {
         ?.group(1)
         ?.replaceAll(RegExp(r'<[^>]+>'), '')
         .trim();
-    final title = t != null && t.isNotEmpty ? decodeEntities(t) : _stripName(filename);
+    final title = cleanBookTitle(t != null && t.isNotEmpty ? decodeEntities(t) : _stripName(filename), filenameHint: filename);
     return ParsedEbook(title: title, chapters: splitHtmlChapters(html, title));
   }
 
@@ -195,7 +196,8 @@ class EbookService {
             ?.replaceAll(RegExp(r'<[^>]+>'), '')
             .trim() ??
         '');
-    final title = meta('title').isNotEmpty ? meta('title') : _stripName(filename);
+    final rawTitle = meta('title').isNotEmpty ? meta('title') : _stripName(filename);
+    final title = cleanBookTitle(rawTitle, filenameHint: filename);
     final author = meta('creator');
     final baseDir = opfPath.contains('/') ? opfPath.substring(0, opfPath.lastIndexOf('/') + 1) : '';
 
@@ -248,9 +250,11 @@ class EbookService {
       if (md.replaceAll(RegExp(r'[#\s]|!\[[^\]]*\]\([^)]*\)'), '').isEmpty && !md.contains('epub-img:')) {
         continue;
       }
-      final h = RegExp(r'^#{1,6}\s+(.+)$', multiLine: true).firstMatch(md);
-      final t = h?.group(1)?.trim() ?? '第 $index 章';
-      chapters.add(EbookChapter(title: t, content: md.startsWith('#') ? md : '# $t\n\n$md'));
+      final cleaned = cleanEbookBody(md);
+      final h = RegExp(r'^#{1,6}\s+(.+)$', multiLine: true).firstMatch(cleaned);
+      final t = cleanDisplayTitle(h?.group(1)?.trim() ?? '第 $index 章');
+      final body = cleaned.startsWith('#') ? cleaned : '# $t\n\n$cleaned';
+      chapters.add(EbookChapter(title: t, content: body));
       index++;
     }
     if (chapters.isEmpty) throw Exception('EPUB 中没有可读章节');
@@ -299,11 +303,13 @@ class EbookService {
     final created = <Note>[];
     for (var i = 0; i < book.chapters.length; i++) {
       final chap = book.chapters[i];
-      var content = rewrite(chap.content);
+      var content = cleanEbookBody(rewrite(chap.content));
       final title = cleanDisplayTitle(chap.title);
       final first = RegExp(r'^#\s+.+$', multiLine: true).firstMatch(content);
       if (first != null && first.start < 80) {
         content = content.replaceFirst(first[0]!, '# $title');
+      } else if (!content.startsWith('#')) {
+        content = '# $title\n\n$content';
       }
       final now = DateTime.now().millisecondsSinceEpoch;
       final note = Note(
@@ -313,7 +319,7 @@ class EbookService {
         updatedAt: now,
         folder: folder,
         bookId: bookId,
-        bookTitle: book.title,
+        bookTitle: cleanBookTitle(book.title),
         bookAuthor: book.author,
         bookCover: cover,
         chapterIndex: i,

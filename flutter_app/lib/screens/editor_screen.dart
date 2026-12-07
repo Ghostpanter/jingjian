@@ -21,6 +21,7 @@ import '../services/note_store.dart';
 import '../services/note_text.dart';
 import '../services/quick_actions.dart';
 import '../services/tts_service.dart';
+import '../services/title_clean.dart';
 import '../services/wiki_links.dart';
 import '../theme/app_theme.dart';
 import '../widgets/markdown_preview.dart';
@@ -79,6 +80,9 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
   List<String> _ttsSentences = const [];
   StreamSubscription? _ttsUtterSub;
   final _ttsScroll = ScrollController();
+  final _readerScroll = ScrollController();
+  bool _readerPosRestored = false;
+  bool _ignoreReaderPosSave = false;
 
   bool _findOpen = false;
   bool _replaceOpen = false;
@@ -224,6 +228,7 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
     } else if (state == AppLifecycleState.inactive ||
         state == AppLifecycleState.paused ||
         state == AppLifecycleState.hidden) {
+      _saveReaderPos();
       _appForeground = false;
       _followUi = false;
     }
@@ -247,10 +252,12 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
     _twTimer?.cancel();
     _editorScroll.dispose();
     _ttsScroll.dispose();
+    _readerScroll.dispose();
     _focus.dispose();
     _findCtl.dispose();
     _replaceCtl.dispose();
     _findFocus.dispose();
+    _saveReaderPos();
     // Leaving the reading page (back to list / switch note) stops TTS.
     // Screen-off / app background does not dispose this State, so TTS continues.
     if (_ttsOn && !_handingOffTts) {
@@ -796,6 +803,60 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
 
   void _scrollTtsToCurrent() {
     // Visibility is handled by TtsFollowPreview's GlobalKey + ensureVisible.
+  }
+
+
+  void _saveReaderPos() {
+    if (!_isEbook || _ignoreReaderPosSave) return;
+    final n = _note;
+    if (n == null || n.bookId == null) return;
+    // Prefer the visual reader offset; TTS follow uses a different controller
+    // and must not overwrite the place the user left.
+    double off = 0;
+    if (_ttsOn && _followUi && _ttsScroll.hasClients) {
+      // Foreground follow: keep TTS position only while user is watching.
+      off = _ttsScroll.offset;
+    } else if (_readerScroll.hasClients) {
+      off = _readerScroll.offset;
+    } else {
+      return;
+    }
+    EbookStore.instance.saveOffset(n.id, off);
+  }
+
+  void _restoreReaderPos() {
+    if (_readerPosRestored || !_isEbook) return;
+    final n = _note;
+    if (n == null || n.bookId == null) return;
+    final off = EbookStore.instance.lastOffset(n.bookId!, n.id);
+    if (off <= 0) {
+      _readerPosRestored = true;
+      return;
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final c = _ttsOn ? _ttsScroll : _readerScroll;
+      if (!c.hasClients) {
+        // Layout not ready; try once more next frame.
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted || _readerPosRestored) return;
+          final c2 = _ttsOn ? _ttsScroll : _readerScroll;
+          if (!c2.hasClients) {
+            _readerPosRestored = true;
+            return;
+          }
+          _ignoreReaderPosSave = true;
+          c2.jumpTo(off.clamp(0, c2.position.maxScrollExtent));
+          _ignoreReaderPosSave = false;
+          _readerPosRestored = true;
+        });
+        return;
+      }
+      _ignoreReaderPosSave = true;
+      c.jumpTo(off.clamp(0, c.position.maxScrollExtent));
+      _ignoreReaderPosSave = false;
+      _readerPosRestored = true;
+    });
   }
 
   String get _ttsTitle {
@@ -1729,6 +1790,7 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
         content: _previewText,
         plain: note.format == NoteFormat.txt,
         reader: _isEbook,
+        controller: _isEbook ? _readerScroll : null,
         onWikiTap: _openWiki,
       );
     }
@@ -1772,6 +1834,22 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
       }
     }
 
+    if (_isEbook) {
+      _restoreReaderPos();
+      body = NotificationListener<ScrollNotification>(
+        onNotification: (n) {
+          if (_ignoreReaderPosSave) return false;
+          // User (or foreground) settled on a visual offset — persist it.
+          // Skip updates driven purely by background TTS follow (followUi false).
+          if (_ttsOn && !_followUi) return false;
+          if (n is ScrollEndNotification || n is UserScrollNotification) {
+            _saveReaderPos();
+          }
+          return false;
+        },
+        child: body,
+      );
+    }
     body = KeyedSubtree(key: _bodyKey, child: body);
     final count = _liveCount;
     final content = Column(
@@ -1799,7 +1877,7 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
                     padding: EdgeInsets.only(left: widget.embedded && !_isEbook ? 12 : 0),
                     child: Text(
                       _isEbook && (note.bookTitle ?? '').isNotEmpty
-                          ? '${note.bookTitle} · ${note.title}'
+                          ? '${cleanBookTitle(note.bookTitle!)} · ${note.title}'
                           : note.title,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,

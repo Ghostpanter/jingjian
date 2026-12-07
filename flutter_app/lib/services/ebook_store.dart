@@ -45,6 +45,23 @@ class EbookStore {
     _chapters
       ..clear()
       ..addAll(moved);
+    // Soft-migrate already-imported books: scrub CSS residue / pirate filenames.
+    for (var i = 0; i < _chapters.length; i++) {
+      final c = _chapters[i];
+      var body = cleanEbookBody(c.content);
+      final heading = cleanDisplayTitle(c.title);
+      final first = RegExp(r'^#\s+.+$', multiLine: true).firstMatch(body);
+      if (first != null && first.start < 80 && heading.isNotEmpty) {
+        body = body.replaceFirst(first[0]!, '# $heading');
+      }
+      final bookTitle = c.bookTitle == null || c.bookTitle!.trim().isEmpty
+          ? c.bookTitle
+          : cleanBookTitle(c.bookTitle!);
+      if (body == c.content && bookTitle == c.bookTitle) continue;
+      final next = c.copyWith(content: body, bookTitle: bookTitle);
+      _chapters[i] = next;
+      await _persist(next);
+    }
     return moved.length;
   }
 
@@ -69,13 +86,27 @@ class EbookStore {
   }
 
 
-  Future<void> markOpened(String chapterId) async {
+  Future<void> markOpened(String chapterId, {double? offset}) async {
     final ch = chapterById(chapterId);
     if (ch == null || ch.bookId == null) return;
-    await AppPrefs.instance.writeEbookProgress(ch.bookId!, chapterId);
+    final prev = AppPrefs.instance.readEbookReadingPos(ch.bookId!);
+    final off = offset ?? (prev?.chapterId == chapterId ? prev!.offset : 0);
+    await AppPrefs.instance.writeEbookProgress(ch.bookId!, chapterId, offset: off);
+  }
+
+  Future<void> saveOffset(String chapterId, double offset) async {
+    final ch = chapterById(chapterId);
+    if (ch == null || ch.bookId == null) return;
+    await AppPrefs.instance.writeEbookProgress(ch.bookId!, chapterId, offset: offset);
   }
 
   String? lastChapterId(String bookId) => AppPrefs.instance.readEbookProgress(bookId);
+
+  double lastOffset(String bookId, String chapterId) {
+    final p = AppPrefs.instance.readEbookReadingPos(bookId);
+    if (p == null || p.chapterId != chapterId) return 0;
+    return p.offset;
+  }
 
   Note? resumeChapter(String bookId) {
     final id = lastChapterId(bookId);
