@@ -221,6 +221,7 @@ class NoteStore {
       starredAt: note.starredAt,
       openedAt: note.openedAt,
       externalBody: note.externalBody,
+      noWrap: note.noWrap,
     );
     await update(updated);
   }

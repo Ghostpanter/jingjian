@@ -51,6 +51,7 @@ Note _withLatestProgress(Note winner, Note local, Note remote) {
     starredAt: _maxNullable(local.starredAt, remote.starredAt),
     trashedAt: _maxNullable(local.trashedAt, remote.trashedAt),
     restoredAt: _maxNullable(local.restoredAt, remote.restoredAt),
+    noWrap: local.noWrap || remote.noWrap,
   );
 }
 

@@ -21,6 +21,7 @@ class Note {
     this.starredAt,
     this.openedAt,
     this.externalBody = false,
+    this.noWrap = false,
   });
 
   final String id;
@@ -43,6 +44,8 @@ class Note {
   int? openedAt;
   /// Body lives in a sibling `.body` blob; [content] is preview only.
   bool externalBody;
+  /// Plain-text/log notes: no soft wrap, drag sideways to see long lines.
+  bool noWrap;
 
   bool get isEbook => isEbookBookId(bookId);
 
@@ -100,6 +103,7 @@ class Note {
         if (starredAt != null) 'starredAt': starredAt,
         if (openedAt != null) 'openedAt': openedAt,
         if (externalBody) 'externalBody': true,
+        if (noWrap) 'noWrap': true,
       };
 
   factory Note.fromJson(Map<String, dynamic> json) {
@@ -123,6 +127,7 @@ class Note {
       starredAt: (json['starredAt'] as num?)?.toInt(),
       openedAt: (json['openedAt'] as num?)?.toInt(),
       externalBody: json['externalBody'] == true,
+      noWrap: json['noWrap'] == true,
     );
   }
 
@@ -147,6 +152,7 @@ class Note {
     int? starredAt,
     int? openedAt,
     bool? externalBody,
+    bool? noWrap,
   }) {
     return Note(
       id: id,
@@ -168,6 +174,7 @@ class Note {
       starredAt: starredAt ?? this.starredAt,
       openedAt: openedAt ?? this.openedAt,
       externalBody: externalBody ?? this.externalBody,
+      noWrap: noWrap ?? this.noWrap,
     );
   }
 }

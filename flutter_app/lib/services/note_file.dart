@@ -38,6 +38,7 @@ String _unquote(String value) {
 String serializeNote(Note note) {
   final buf = StringBuffer('---\nid: ${note.id}\ncreatedAt: ${note.createdAt}\nupdatedAt: ${note.updatedAt}');
   if (note.format == NoteFormat.txt) buf.write('\nformat: txt');
+  if (note.noWrap) buf.write('\nnoWrap: true');
   if (note.bookId != null) {
     buf.write('\nbookId: ${note.bookId}');
     buf.write('\nbookTitle: ${jsonQuote(note.bookTitle ?? '')}');
@@ -99,5 +100,6 @@ Note parseNoteFile(String raw, String fallbackId) {
     starredAt: int.tryParse(meta['starredAt'] ?? ''),
     trashedAt: int.tryParse(meta['trashedAt'] ?? ''),
     restoredAt: int.tryParse(meta['restoredAt'] ?? ''),
+    noWrap: meta['noWrap'] == 'true',
   );
 }
