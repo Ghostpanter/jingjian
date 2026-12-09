@@ -44,3 +44,10 @@ flutter:
   uses-material-design: true
   assets:
     - assets/preview/
+
+dependency_overrides:
+  # printing 5.15.1 + Android convertHtml fixes (dart_pdf PR #1992, unmerged):
+  # left-margin unit bug, 600dpi margin scaling, WebView collected mid-conversion,
+  # and missing onLayoutFailed/onWriteFailed callbacks. See third_party/printing.
+  printing:
+    path: third_party/printing
