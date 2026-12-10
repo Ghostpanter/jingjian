@@ -478,6 +478,7 @@ class _HomeShellState extends State<HomeShell> {
       ),
     );
     if (f == null) return;
+    final progress = _showExportProgress(f == 'pdf' ? '正在生成 PDF…' : '正在导出…');
     try {
       final ex = ExportService.instance;
       String? path;
@@ -488,10 +489,45 @@ class _HomeShellState extends State<HomeShell> {
         final fmt = switch (f) { 'epub' => ExportFormat.epub, 'pdf' => ExportFormat.pdf, _ => ExportFormat.html };
         path = await ex.export(notes, fmt, title: title ?? '静笺笔记');
       }
+      progress();
       if (path != null) _snack('已导出到 $path');
     } catch (e) {
+      progress();
       _snack('导出失败：${e.toString().replaceFirst('Exception: ', '')}');
     }
+  }
+
+  VoidCallback _showExportProgress(String text) {
+    var closed = false;
+    BuildContext? dialogCtx;
+    showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) {
+        if (closed) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (ctx.mounted) Navigator.of(ctx).pop();
+          });
+        }
+        dialogCtx = ctx;
+        return PopScope(
+          canPop: false,
+          child: AlertDialog(
+            content: Row(children: [
+              const SizedBox(width: 24, height: 24, child: CircularProgressIndicator(strokeWidth: 2.5)),
+              const SizedBox(width: 16),
+              Expanded(child: Text(text)),
+            ]),
+          ),
+        );
+      },
+    );
+    return () {
+      if (closed) return;
+      closed = true;
+      final c = dialogCtx;
+      if (c != null && c.mounted) Navigator.of(c).pop();
+    };
   }
 
   Future<void> _importFiles() async {

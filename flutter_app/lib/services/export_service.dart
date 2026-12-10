@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -134,9 +135,16 @@ class ExportService {
 
   /// PDF via the platform HTML renderer (Android/iOS/macOS). Throws on
   /// platforms where printing cannot convert HTML (Linux/Windows/Web).
+  /// How long to wait for the platform HTML→PDF conversion before giving up.
+  static const pdfTimeout = Duration(seconds: 90);
+
   Future<Uint8List> toPdf(List<Note> notes, {String? title}) async {
     final html = await toHtmlDocument(notes, title: title);
-    return Printing.convertHtml(html: html, format: PdfPageFormat.a4);
+    try {
+      return await Printing.convertHtml(html: html, format: PdfPageFormat.a4).timeout(pdfTimeout);
+    } on TimeoutException {
+      throw Exception('生成 PDF 超时（${pdfTimeout.inSeconds} 秒），请重试，或导出 HTML 后用浏览器“打印为 PDF”');
+    }
   }
 
   bool get pdfSupported =>

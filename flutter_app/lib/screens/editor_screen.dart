@@ -1075,6 +1075,7 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
       ),
     );
     if (format == null) return;
+    final progress = _showExportProgress(format.$1 == ExportFormat.pdf ? '正在生成 PDF…' : '正在导出…');
     try {
       final whole = format.$2;
       final path = await ExportService.instance.export(
@@ -1082,10 +1083,47 @@ class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver
         format.$1,
         title: whole ? (note.bookTitle ?? note.title) : null,
       );
+      progress();
       if (path != null) _snack('已导出到 $path');
     } catch (e) {
+      progress();
       _snack('导出失败：${e.toString().replaceFirst('Exception: ', '')}');
     }
+  }
+
+  /// Non-dismissable "working" dialog; the returned function closes it once.
+  VoidCallback _showExportProgress(String text) {
+    var closed = false;
+    BuildContext? dialogCtx;
+    showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) {
+        // The export may already be done before the dialog is built.
+        if (closed) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (ctx.mounted) Navigator.of(ctx).pop();
+          });
+        }
+        dialogCtx = ctx;
+        return PopScope(
+          canPop: false,
+          child: AlertDialog(
+            content: Row(children: [
+              const SizedBox(width: 24, height: 24, child: CircularProgressIndicator(strokeWidth: 2.5)),
+              const SizedBox(width: 16),
+              Expanded(child: Text(text)),
+            ]),
+          ),
+        );
+      },
+    );
+    return () {
+      if (closed) return;
+      closed = true;
+      final c = dialogCtx;
+      if (c != null && c.mounted) Navigator.of(c).pop();
+    };
   }
 
   Future<void> _print() async {
